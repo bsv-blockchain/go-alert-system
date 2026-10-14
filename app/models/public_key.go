@@ -107,7 +107,9 @@ func getActivePublicKeys(ctx context.Context, metadata *model.Metadata, queryPar
 // ClearActivePublicKeys will clear the active public keys
 // The table name comes from the datastore so the configured table prefix is honored,
 // and is quoted by the dialect so any prefix the migration accepted works here too
-// todo this needs to be refactored to use model update/save
+//
+// Deprecated: the deactivation is not part of any transaction. A set keys alert
+// replaces the key set atomically through AlertMessageSetKeys.Do instead.
 func ClearActivePublicKeys(_ context.Context, ds datastore.ClientInterface) error {
 	// Execute the query
 	db := ds.Execute("")
