@@ -9,13 +9,13 @@ require (
 	github.com/bitcoinsv/bsvutil v0.0.0-20181216182056-1d77cf353ea9
 	github.com/bsv-blockchain/go-bn v1.2.1
 	github.com/bsv-blockchain/go-bt/v2 v2.7.6
-	github.com/bsv-blockchain/go-sdk v1.7.8
+	github.com/bsv-blockchain/go-sdk v1.7.9
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/libp2p/go-libp2p v0.52.0
 	github.com/libp2p/go-libp2p-kad-dht v0.43.1
 	github.com/libp2p/go-libp2p-pubsub v0.19.0
-	github.com/mrz1836/go-api-router v1.1.3
-	github.com/mrz1836/go-datastore v1.4.5
+	github.com/mrz1836/go-api-router v1.1.4
+	github.com/mrz1836/go-datastore v1.4.6
 	github.com/mrz1836/go-logger v1.0.7
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/newrelic/go-agent/v3/integrations/nrhttprouter v1.1.5
@@ -96,7 +96,7 @@ require (
 	github.com/minio/sha256-simd v1.0.1 // indirect
 	github.com/montanaflynn/stats v0.14.0 // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
-	github.com/mrz1836/go-parameters v1.0.9 // indirect
+	github.com/mrz1836/go-parameters v1.0.10 // indirect
 	github.com/multiformats/go-base32 v0.1.0 // indirect
 	github.com/multiformats/go-base36 v0.2.0 // indirect
 	github.com/multiformats/go-multiaddr-dns v0.6.0 // indirect
