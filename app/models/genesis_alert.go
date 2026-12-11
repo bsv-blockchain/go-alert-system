@@ -45,7 +45,7 @@ func CreateGenesisAlert(ctx context.Context, opts ...model.Options) error {
 	newAlert.SetAlertType(AlertTypeSetKeys)
 	newAlert.message = msg
 	newAlert.SequenceNumber = 0
-	genesisTime := time.Date(2923, time.November, 1, 1, 1, 1, 1, time.UTC).Unix()
+	genesisTime := time.Date(2023, time.November, 1, 1, 1, 1, 1, time.UTC).Unix()
 	if genesisTime < 0 {
 		genesisTime = 0
 	}
