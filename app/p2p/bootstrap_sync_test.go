@@ -6,10 +6,12 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	mocknet "github.com/libp2p/go-libp2p/p2p/net/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bsv-blockchain/go-alert-system/app/config"
 	"github.com/bsv-blockchain/go-alert-system/app/models"
 	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 )
@@ -65,4 +67,92 @@ func TestServer_syncBootstrapPeers(t *testing.T) {
 		a.config.P2P.BootstrapPeers = []string{"not-a-multiaddr", p2pAddr(t, hostA), p2pAddr(t, hostB)}
 		require.Equal(t, 1, a.syncBootstrapPeers(ctx))
 	})
+
+	t.Run("the same peer given as two different addresses counts once", func(t *testing.T) {
+		a.config.P2P.BootstrapPeer = ""
+		// Same peer ID as hostB: once via its real, reachable address, and once via an
+		// unrelated address that merely carries the same /p2p/<id> suffix. Without
+		// peer-ID de-duplication, the second entry would still "connect" (the host is
+		// already connected to hostB by ID) and sync again, double-counting one peer.
+		a.config.P2P.BootstrapPeers = []string{
+			p2pAddr(t, hostB),
+			"/ip4/203.0.113.1/tcp/4321/p2p/" + hostB.ID().String(),
+		}
+		require.Equal(t, 1, a.syncBootstrapPeers(ctx))
+	})
+}
+
+// TestServer_discoverPeers_bootstrapOnly proves a node whose only reachable peers are its
+// two configured bootstrap peers still finishes discovery through them alone. Passing a nil
+// routing discovery is safe: connected reaches 2 from the bootstrap sync before the loop body
+// ever runs, so the "else { break OUTER }" path is taken and FindPeers is never called.
+func TestServer_discoverPeers_bootstrapOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mn, err := mocknet.FullMeshLinked(3)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB, hostC := mn.Hosts()[0], mn.Hosts()[1], mn.Hosts()[2]
+
+	b := newTestServer(t)
+	b.host = hostB
+	serveSync(ctx, hostB, b)
+
+	c := newTestServer(t)
+	c.host = hostC
+	serveSync(ctx, hostC, c)
+
+	a := newTestServer(t)
+	a.host = hostA
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB), p2pAddr(t, hostC)}
+
+	require.NoError(t, a.discoverPeers(ctx, nil))
+	require.True(t, a.connected)
+	require.Equal(t, 2, a.activePeers)
+}
+
+// loadTestDependenciesNoGenesis is like loadTestDependencies but skips creating the genesis
+// alert, so GetLatestAlert fails and StreamThread.Sync returns before registering its own
+// deferred stream close.
+func loadTestDependenciesNoGenesis(t *testing.T) *config.Config {
+	t.Helper()
+	ctx := context.Background()
+	t.Setenv(config.EnvironmentKey, config.EnvironmentTest)
+
+	deps, err := config.LoadDependencies(ctx, models.BaseModels, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { deps.CloseAll(ctx) })
+
+	sqlDB, err := deps.Services.Datastore.Raw("SELECT 1").DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+
+	return deps
+}
+
+// TestServer_syncWithPeer_closesStreamOnSyncError proves a sync that fails before
+// StreamThread.Sync registers its own deferred close (the GetLatestAlert early return, hit
+// here because the local node has no genesis alert) does not leak the underlying stream.
+func TestServer_syncWithPeer_closesStreamOnSyncError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mn, err := mocknet.FullMeshLinked(2)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB := mn.Hosts()[0], mn.Hosts()[1]
+
+	b := newTestServer(t)
+	b.host = hostB
+	serveSync(ctx, hostB, b)
+
+	a := &Server{config: loadTestDependenciesNoGenesis(t), host: hostA}
+
+	require.False(t, a.syncWithPeer(ctx, peer.AddrInfo{ID: hostB.ID(), Addrs: hostB.Addrs()}))
+
+	conns := hostA.Network().ConnsToPeer(hostB.ID())
+	require.Len(t, conns, 1)
+	require.Empty(t, conns[0].GetStreams(), "the stream to the peer must not be left open after a failed sync")
 }

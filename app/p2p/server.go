@@ -721,8 +721,13 @@ OUTER:
 }
 
 // syncBootstrapPeers syncs with every configured bootstrap peer and returns how many synced.
+// Each entry is resolved to a peer ID before dialing, and a peer ID already synced this run is
+// skipped, so the same peer reachable under two different addresses only counts once. Each
+// sync is bounded by its own timeout, so one unreachable or hung bootstrap peer cannot stall
+// the rest of the run.
 func (s *Server) syncBootstrapPeers(ctx context.Context) int {
 	synced := 0
+	seen := make(map[peer.ID]struct{})
 	for _, addr := range s.config.P2P.AllBootstrapPeers() {
 		ma, err := maddr.NewMultiaddr(addr)
 		if err != nil {
@@ -734,7 +739,15 @@ func (s *Server) syncBootstrapPeers(ctx context.Context) int {
 			s.config.Services.Log.Errorf("invalid bootstrap peer %q: %s", addr, err.Error())
 			continue
 		}
-		if s.syncWithPeer(ctx, *info) {
+		if _, dup := seen[info.ID]; dup {
+			continue
+		}
+		seen[info.ID] = struct{}{}
+
+		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ok := s.syncWithPeer(syncCtx, *info)
+		cancel()
+		if ok {
 			synced++
 		}
 	}
@@ -772,6 +785,11 @@ func (s *Server) syncWithPeer(ctx context.Context, info peer.AddrInfo) bool {
 	}
 	if err = t.Sync(ctx); err != nil {
 		s.config.Services.Log.Debugf("failed to start stream thread to %s error: %s", info.ID.String(), err.Error())
+		// Sync only registers its own deferred close after its first couple of early-return
+		// checks (e.g. when it can't load our own latest alert); closing here as well covers
+		// that path. Close is idempotent, so this is a no-op on the paths where Sync already
+		// closed the stream itself.
+		_ = stream.Close()
 		return false
 	}
 

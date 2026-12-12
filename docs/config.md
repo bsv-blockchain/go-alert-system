@@ -29,6 +29,7 @@
 | p2p.ip                         | "0.0.0.0"                             | IP address for P2P communication                    |
 | p2p.port                       | "9906"                                | Port for P2P communication                          |
 | p2p.alert_system_protocol_id   | "/bitcoin-testnet/alert-system/0.0.1" | Protocol ID for the alert system on the P2P network |
+| p2p.bootstrap_peers            | []                                    | Additional libp2p bootstrap peers, merged with `bootstrap_peer`. Each entry is a full `/p2p/<id>` multiaddr; as the env var `ALERT_SYSTEM_P2P__BOOTSTRAP_PEERS` they are comma-separated, not space-separated. An invalid entry stops startup. Each bootstrap peer that syncs counts toward the 2-peer discovery threshold, which is what lets a node that can only dial public addresses join through its bootstrap peers. |
 | ...                            |                                       | (Additional P2P parameters)                         |
 | **rpc_connections**            | `[]<Object>`                          | List of RPC connections                             |
 | rpc_connections[0].user        | "testUser"                            | RPC username                                        |
