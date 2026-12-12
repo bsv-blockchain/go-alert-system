@@ -665,13 +665,17 @@ func (s *Server) processAlerts(ctx context.Context) error {
 	return nil
 }
 
-// discoverPeers discovers and connects to peers
+// discoverPeers syncs with the configured bootstrap peers, then looks for peers advertising
+// the alert topics, until at least 2 peers have synced. Bootstrap peers count toward that
+// total, so a node whose only reachable peers are its bootstrap peers (for example one in
+// another network that can only dial public addresses) can still finish discovery.
 func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.RoutingDiscovery) error {
 	s.config.Services.Log.Infof("Running peer discovery at %s", time.Now().String())
 
-	// Look for others who have announced and attempt to connect to them
-	connected := 0
+	// Sync with the configured bootstrap peers first; each one that syncs counts
+	connected := s.syncBootstrapPeers(ctx)
 
+	// Look for others who have announced and attempt to connect to them
 OUTER:
 	for {
 		select {
@@ -694,50 +698,9 @@ OUTER:
 
 					// Loop through all peers found
 					for foundPeer := range peerChan {
-
-						// Don't connect to ourselves
-						if foundPeer.ID == s.host.ID() {
-							continue // No self-connection
+						if s.syncWithPeer(ctx, foundPeer) {
+							connected++
 						}
-
-						// Failed to connect to peer
-						s.config.Services.Log.Debugf("attempting connection to %s", foundPeer.ID.String())
-
-						if err = s.host.Connect(ctx, foundPeer); err != nil {
-							// we fail to connect to a lot of peers. Ignore it for now.
-							s.config.Services.Log.Debugf("failed connecting to %s, error: %s", foundPeer.ID.String(), err.Error())
-							continue
-						}
-
-						// Connected to peer
-						s.config.Services.Log.Infof("connected to: %s", foundPeer.ID.String())
-
-						// Open a stream to the peer
-						var stream network.Stream
-						if stream, err = s.host.NewStream(ctx, foundPeer.ID, protocol.ID(s.config.P2P.AlertSystemProtocolID)); err != nil {
-							s.config.Services.Log.Debugf("failed new stream to %s error: %s", foundPeer.ID.String(), err.Error())
-							continue
-						}
-
-						// Sync the stream thread
-						t := StreamThread{
-							config:      s.config,
-							ctx:         ctx,
-							peer:        foundPeer.ID,
-							stream:      stream,
-							quitChannel: s.quitPeerDiscoveryChannel,
-						}
-
-						// Sync the stream thread
-						if err = t.Sync(ctx); err != nil {
-							s.config.Services.Log.Debugf("failed to start stream thread to %s error: %s", foundPeer.ID.String(), err.Error())
-							continue
-						}
-
-						s.config.Services.Log.Infof("successfully synced up to %d from peer %s", t.LatestSequence(), foundPeer.ID.String())
-
-						// Set the flag
-						connected++
 					}
 					time.Sleep(1 * time.Second)
 				}
@@ -755,4 +718,81 @@ OUTER:
 	s.activePeers = connected
 	s.connected = true
 	return nil
+}
+
+// syncBootstrapPeers syncs with every configured bootstrap peer and returns how many synced.
+// Each entry is resolved to a peer ID before dialing, and a peer ID already synced this run is
+// skipped, so the same peer reachable under two different addresses only counts once. Each
+// sync is bounded by its own timeout, so one unreachable or hung bootstrap peer cannot stall
+// the rest of the run.
+func (s *Server) syncBootstrapPeers(ctx context.Context) int {
+	synced := 0
+	seen := make(map[peer.ID]struct{})
+	for _, addr := range s.config.P2P.AllBootstrapPeers() {
+		ma, err := maddr.NewMultiaddr(addr)
+		if err != nil {
+			s.config.Services.Log.Errorf("invalid bootstrap peer %q: %s", addr, err.Error())
+			continue
+		}
+		var info *peer.AddrInfo
+		if info, err = peer.AddrInfoFromP2pAddr(ma); err != nil {
+			s.config.Services.Log.Errorf("invalid bootstrap peer %q: %s", addr, err.Error())
+			continue
+		}
+		if _, dup := seen[info.ID]; dup {
+			continue
+		}
+		seen[info.ID] = struct{}{}
+
+		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ok := s.syncWithPeer(syncCtx, *info)
+		cancel()
+		if ok {
+			synced++
+		}
+	}
+	return synced
+}
+
+// syncWithPeer connects to a peer, opens an alert system stream and syncs alerts from it.
+// It reports whether the sync succeeded; failures are logged at debug level, because most
+// peers found on the DHT are not reachable.
+func (s *Server) syncWithPeer(ctx context.Context, info peer.AddrInfo) bool {
+	// Don't connect to ourselves
+	if info.ID == s.host.ID() {
+		return false
+	}
+
+	s.config.Services.Log.Debugf("attempting connection to %s", info.ID.String())
+	if err := s.host.Connect(ctx, info); err != nil {
+		s.config.Services.Log.Debugf("failed connecting to %s, error: %s", info.ID.String(), err.Error())
+		return false
+	}
+	s.config.Services.Log.Infof("connected to: %s", info.ID.String())
+
+	stream, err := s.host.NewStream(ctx, info.ID, protocol.ID(s.config.P2P.AlertSystemProtocolID))
+	if err != nil {
+		s.config.Services.Log.Debugf("failed new stream to %s error: %s", info.ID.String(), err.Error())
+		return false
+	}
+
+	t := StreamThread{
+		config:      s.config,
+		ctx:         ctx,
+		peer:        info.ID,
+		stream:      stream,
+		quitChannel: s.quitPeerDiscoveryChannel,
+	}
+	if err = t.Sync(ctx); err != nil {
+		s.config.Services.Log.Debugf("failed to start stream thread to %s error: %s", info.ID.String(), err.Error())
+		// Sync only registers its own deferred close after its first couple of early-return
+		// checks (e.g. when it can't load our own latest alert); closing here as well covers
+		// that path. Close is idempotent, so this is a no-op on the paths where Sync already
+		// closed the stream itself.
+		_ = stream.Close()
+		return false
+	}
+
+	s.config.Services.Log.Infof("successfully synced up to %d from peer %s", t.LatestSequence(), info.ID.String())
+	return true
 }
