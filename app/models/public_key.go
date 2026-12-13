@@ -5,7 +5,6 @@ import (
 
 	"github.com/mrz1836/go-datastore"
 
-	"github.com/bsv-blockchain/go-alert-system/app/config"
 	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 	"github.com/bsv-blockchain/go-alert-system/utils"
 )
@@ -94,11 +93,12 @@ func GetActivePublicKey(ctx context.Context, metadata *model.Metadata, opts ...m
 }
 
 // ClearActivePublicKeys will clear the active public keys
+// The table name comes from the datastore so the configured table prefix is honored
 // todo this needs to be refactored to use model update/save
 func ClearActivePublicKeys(_ context.Context, ds datastore.ClientInterface) error {
 	// Execute the query
 	tx := ds.Execute("").Exec(
-		"UPDATE "+config.DatabasePrefix+"_"+model.TablePublicKeys+" SET "+utils.FieldActive+" = ?",
+		"UPDATE "+ds.GetTableName(model.TablePublicKeys)+" SET "+utils.FieldActive+" = ?",
 		false,
 	).Begin()
 
