@@ -15,10 +15,11 @@ import (
 
 // TestAlertMessageSetKeys_Do_TablePrefix processes a set keys alert against datastores whose
 // table prefix is not the default "alert_system". Teranode, for example, uses the sqlite
-// database name as the prefix, so sqlite:///alert gives "alert". The old active keys must
-// be deactivated and the new ones made active.
+// database name as the prefix, so sqlite:///alert gives "alert", and a name such as
+// "alert-store" needs quoting in SQL. The old active keys must be deactivated and the new
+// ones made active.
 func TestAlertMessageSetKeys_Do_TablePrefix(t *testing.T) {
-	for _, prefix := range []string{config.DatabasePrefix, "alert", "teranode_alert"} {
+	for _, prefix := range []string{config.DatabasePrefix, "alert", "teranode_alert", "alert-store"} {
 		t.Run(prefix, func(t *testing.T) {
 			t.Setenv(config.EnvironmentKey, config.EnvironmentTest)
 			t.Setenv("ALERT_SYSTEM_DATASTORE__TABLE_PREFIX", prefix)

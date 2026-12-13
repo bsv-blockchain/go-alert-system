@@ -93,12 +93,14 @@ func GetActivePublicKey(ctx context.Context, metadata *model.Metadata, opts ...m
 }
 
 // ClearActivePublicKeys will clear the active public keys
-// The table name comes from the datastore so the configured table prefix is honored
+// The table name comes from the datastore so the configured table prefix is honored,
+// and is quoted by the dialect so any prefix the migration accepted works here too
 // todo this needs to be refactored to use model update/save
 func ClearActivePublicKeys(_ context.Context, ds datastore.ClientInterface) error {
 	// Execute the query
-	tx := ds.Execute("").Exec(
-		"UPDATE "+ds.GetTableName(model.TablePublicKeys)+" SET "+utils.FieldActive+" = ?",
+	db := ds.Execute("")
+	tx := db.Exec(
+		"UPDATE "+db.Statement.Quote(ds.GetTableName(model.TablePublicKeys))+" SET "+utils.FieldActive+" = ?",
 		false,
 	).Begin()
 
