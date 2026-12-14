@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bsv-blockchain/go-bn"
 	"github.com/bsv-blockchain/go-bn/models"
 
 	"github.com/bsv-blockchain/go-alert-system/app/config/mocks"
 )
+
+// chainRPCTimeout bounds the getblockchaininfo call in Chain, matching go-bn's client timeout,
+// so a node that accepts the connection but never answers cannot hang startup
+var chainRPCTimeout = 30 * time.Second
 
 // NodeInterface is the interface for a node
 type NodeInterface interface {
@@ -82,6 +87,9 @@ func (n *Node) BestBlockHash(ctx context.Context) (string, error) {
 // The response is decoded here rather than through go-bn, whose ChainInfo model cannot decode
 // the fractional verificationprogress a real node reports.
 func (n *Node) Chain(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, chainRPCTimeout)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.RPCHost, strings.NewReader(
 		`{"jsonrpc":"1.0","id":"go-alert-system","method":"getblockchaininfo","params":[]}`,
 	))

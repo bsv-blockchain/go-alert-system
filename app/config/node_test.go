@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,5 +89,24 @@ func TestNode_Chain(t *testing.T) {
 		node := serve(t, http.StatusOK, `{"result":{},"error":null,"id":"go-alert-system"}`)
 		_, err := node.Chain(context.Background())
 		require.ErrorIs(t, err, ErrUnexpectedRPCResponse)
+	})
+
+	t.Run("a node that never answers times out", func(t *testing.T) {
+		original := chainRPCTimeout
+		chainRPCTimeout = 50 * time.Millisecond
+		t.Cleanup(func() { chainRPCTimeout = original })
+
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(release) })
+
+		_, err := NewNodeConfig("user", "pass", srv.URL).Chain(context.Background())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
