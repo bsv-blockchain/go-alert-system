@@ -50,11 +50,11 @@
     "disable_rpc_verification": false,
     "environment": "teratestnet",
     "genesis_keys": [
-        "02cf1dd53b0d840e8cb095f6a88f65f020eb8c5b20f82ba1100c1e6592ae2ffb98",
-        "0233cb4d2fdd878c8ddb0649bc6adeef3bacd1d937365d08cf74bb1893a357293d",
-        "026b2377eabdd8265113d0d2bc574e7099543f3835040de4baa75578013be1dbfb",
-        "03a45d9a53c70ca76e7c58971c4b24519e6d41c3c17e8246aa273f8be8a8a0d258",
-        "03f5dae3a429f153be5b32ea112577bfc4618869a6f55efca76f62a056c70ede3e"
+        "02d970ab143bf8457799f6f79e784a78310b8664487530c38861a4b5315fa6a582",
+        "0293e70eeb4aab92fcef55c932fa27b7beb96649cf35cb3a153a8025711b94c154",
+        "03bbc049248e68d1f8abfa3022afe772f0188eee56026f2c89a840b9fff4695825",
+        "023f0dfbb4b724780186e34e88546e25c9edbb184558a53ac1be9b4ee90f816479",
+        "026a2695e87cc332f478967efb5c924c03e31c57442edb7e987c789aba500232cf"
     ],
     "log_level": "info",
     "log_output_file": "",
