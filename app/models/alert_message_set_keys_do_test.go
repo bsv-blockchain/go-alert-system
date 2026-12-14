@@ -3,6 +3,8 @@ package models
 import (
 	"context"
 	"encoding/hex"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/bitcoinschema/go-bitcoin"
@@ -69,6 +71,12 @@ func newPubKeys(t *testing.T, n int) []string {
 // rotate runs a set keys alert carrying the given public keys
 func rotate(t *testing.T, deps *config.Config, pubs []string) error {
 	t.Helper()
+	return newSetKeysAlert(t, deps, pubs).Do(context.Background())
+}
+
+// newSetKeysAlert builds a set keys alert carrying the given public keys
+func newSetKeysAlert(t *testing.T, deps *config.Config, pubs []string) *AlertMessageSetKeys {
+	t.Helper()
 	payload := make([]byte, 0, setKeysPayloadLength)
 	for _, pub := range pubs {
 		b, err := hex.DecodeString(pub)
@@ -78,7 +86,7 @@ func rotate(t *testing.T, deps *config.Config, pubs []string) error {
 	a := &AlertMessageSetKeys{AlertMessage: *NewAlertMessage(model.WithAllDependencies(deps))}
 	require.NoError(t, a.Read(payload))
 	a.Hash = "00000000000000000000000000000000000000000000000000000000000000aa"
-	return a.Do(context.Background())
+	return a
 }
 
 // requireExactly asserts that the active key set is exactly the given keys, one active row per key
@@ -94,6 +102,16 @@ func requireExactly(t *testing.T, deps *config.Config, want []string) {
 	}
 }
 
+// requireTotalRows asserts the public keys table holds n rows, active or not, so a
+// rotation that inserts a fresh row instead of reusing an existing one is caught
+func requireTotalRows(t *testing.T, deps *config.Config, n int64) {
+	t.Helper()
+	ds := deps.Services.Datastore
+	var count int64
+	require.NoError(t, ds.Raw("SELECT COUNT(*) FROM "+ds.GetTableName(model.TablePublicKeys)).Scan(&count).Error)
+	require.Equal(t, n, count, "total rows")
+}
+
 // TestAlertMessageSetKeys_Do_TablePrefixes runs a real key rotation under every table prefix
 // a node can use: the old key set must be revoked and the new set activated
 func TestAlertMessageSetKeys_Do_TablePrefixes(t *testing.T) {
@@ -105,6 +123,7 @@ func TestAlertMessageSetKeys_Do_TablePrefixes(t *testing.T) {
 			newKeys := newPubKeys(t, 5)
 			require.NoError(t, rotate(t, deps, newKeys))
 			requireExactly(t, deps, newKeys)
+			requireTotalRows(t, deps, 10)
 		})
 	}
 }
@@ -116,11 +135,67 @@ func TestAlertMessageSetKeys_Do_OverlappingKeys(t *testing.T) {
 	newKeys := append(append([]string{}, deps.GenesisKeys[1], deps.GenesisKeys[3]), newPubKeys(t, 3)...)
 	require.NoError(t, rotate(t, deps, newKeys))
 	requireExactly(t, deps, newKeys)
+	requireTotalRows(t, deps, 8)
 
 	// A second rotation from the rotated set (re-runs on existing rows)
 	again := append(append([]string{}, newKeys[0], newKeys[4]), newPubKeys(t, 3)...)
 	require.NoError(t, rotate(t, deps, again))
 	requireExactly(t, deps, again)
+	requireTotalRows(t, deps, 11)
+}
+
+// TestAlertMessageSetKeys_Do_ReactivatesRevokedKeys covers rotating back to a key set that
+// was revoked earlier: the existing rows are reactivated, not duplicated
+func TestAlertMessageSetKeys_Do_ReactivatesRevokedKeys(t *testing.T) {
+	deps := loadWithTablePrefix(t, "alert_system_mainnet")
+
+	require.NoError(t, rotate(t, deps, newPubKeys(t, 5)))
+	require.NoError(t, rotate(t, deps, deps.GenesisKeys))
+	requireExactly(t, deps, deps.GenesisKeys)
+	requireTotalRows(t, deps, 10)
+}
+
+// TestAlertMessageSetKeys_Do_Concurrent runs rotations concurrently, as the pubsub handler,
+// the sync thread and the retry cron can: exactly one key set must end up active
+func TestAlertMessageSetKeys_Do_Concurrent(t *testing.T) {
+	// A file-backed database, so concurrent connections share it
+	t.Setenv("ALERT_SYSTEM_DATASTORE__SQLITE__DATABASE_PATH", filepath.Join(t.TempDir(), "alert.db"))
+	deps := loadWithTablePrefix(t, "alert_system_mainnet")
+
+	sets := make([][]string, 4)
+	for i := range sets {
+		sets[i] = newPubKeys(t, 5)
+	}
+
+	alerts := make([]*AlertMessageSetKeys, len(sets))
+	for i, set := range sets {
+		alerts[i] = newSetKeysAlert(t, deps, set)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, len(alerts))
+	for i, a := range alerts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = a.Do(context.Background())
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	active := activeKeys(t, deps)
+	require.Len(t, active, 5)
+	var winner []string
+	for _, set := range sets {
+		if active[set[0]] {
+			winner = set
+		}
+	}
+	require.NotNil(t, winner, "the active keys must be one of the rotated sets")
+	requireExactly(t, deps, winner)
 }
 
 // TestAlertMessageSetKeys_Do_Idempotent covers the retry cron re-running a rotation that already applied
@@ -131,6 +206,7 @@ func TestAlertMessageSetKeys_Do_Idempotent(t *testing.T) {
 	require.NoError(t, rotate(t, deps, newKeys))
 	require.NoError(t, rotate(t, deps, newKeys))
 	requireExactly(t, deps, newKeys)
+	requireTotalRows(t, deps, 10)
 }
 
 // TestAlertMessageSetKeys_Do_RollsBack checks a failure part way through a rotation leaves
@@ -155,6 +231,7 @@ func TestAlertMessageSetKeys_Do_RollsBack(t *testing.T) {
 	require.NoError(t, ds.Execute("").Exec("DROP TRIGGER fail_insert").Error)
 	require.NoError(t, rotate(t, deps, newKeys))
 	requireExactly(t, deps, newKeys)
+	requireTotalRows(t, deps, 10)
 }
 
 // TestClearActivePublicKeys_TablePrefixes checks the deactivation targets the prefixed table

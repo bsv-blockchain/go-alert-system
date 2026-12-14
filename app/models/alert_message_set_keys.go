@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/bitcoinschema/go-bitcoin"
@@ -22,6 +23,11 @@ const (
 	// setKeysPayloadLength is the byte length of a set keys payload
 	setKeysPayloadLength = setKeysCount * bsvec.PubKeyBytesLenCompressed
 )
+
+// setKeysMu serializes key rotations. Do runs from the pubsub handler, the sync thread
+// and the retry cron; without it two rotations could each read the same active set and
+// both commit, leaving two key sets active
+var setKeysMu sync.Mutex
 
 // AlertMessageSetKeys is the message for setting keys
 type AlertMessageSetKeys struct {
@@ -66,9 +72,14 @@ func (a *AlertMessageSetKeys) Read(alert []byte) error {
 // Do execute the alert: deactivate the current key set and activate the new one
 // in a single transaction, so a failure leaves the current key set untouched
 func (a *AlertMessageSetKeys) Do(ctx context.Context) error {
+	setKeysMu.Lock()
+	defer setKeysMu.Unlock()
+
 	opts := model.WithAllDependencies(a.Config())
 
-	// Read everything first: a datastore transaction only supports writes
+	// Read everything first: a datastore transaction only supports writes.
+	// The active set comes through the read path (GetModels can't be forced to the
+	// writer), so a deployment with a lagging read replica can still see a stale set
 	active, err := getAllActivePublicKeys(ctx, opts)
 	if err != nil {
 		return err
@@ -90,7 +101,7 @@ func (a *AlertMessageSetKeys) Do(ctx context.Context) error {
 		pk, ok := rows[keyHex]
 		if !ok {
 			pk = NewPublicKey(opts)
-			err = model.Get(ctx, pk, map[string]interface{}{"key": keyHex}, 5*time.Second, false)
+			err = model.Get(ctx, pk, map[string]interface{}{"key": keyHex}, 5*time.Second, true)
 			if errors.Is(err, datastore.ErrNoResults) {
 				pk = NewPublicKey(opts, model.New())
 			} else if err != nil {
