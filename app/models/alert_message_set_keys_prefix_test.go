@@ -10,7 +10,7 @@ import (
 
 	"github.com/bsv-blockchain/go-alert-system/app/config"
 	"github.com/bsv-blockchain/go-alert-system/app/models/model"
-	"github.com/bsv-blockchain/go-alert-system/utils"
+	"github.com/bsv-blockchain/go-alert-system/internal/testkeys"
 )
 
 // TestAlertMessageSetKeysDoTablePrefix processes a set keys alert against datastores whose
@@ -42,7 +42,7 @@ func TestAlertMessageSetKeysDoTablePrefix(t *testing.T) {
 				Hash:         "set-keys-hash",
 			}
 			newPubs := make([]string, 0, setKeysCount)
-			for _, priv := range []string{utils.Key1, utils.Key2, utils.Key3, utils.Key4, utils.Key5} {
+			for _, priv := range []string{testkeys.Key1, testkeys.Key2, testkeys.Key3, testkeys.Key4, testkeys.Key5} {
 				var pub string
 				pub, err = bitcoin.PubKeyFromPrivateKeyString(priv, true)
 				require.NoError(t, err)

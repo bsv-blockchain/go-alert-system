@@ -9,7 +9,6 @@ import (
 
 	"github.com/bsv-blockchain/go-alert-system/app/config"
 	"github.com/bsv-blockchain/go-alert-system/app/models"
-	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 	"github.com/bsv-blockchain/go-alert-system/app/p2p"
 	"github.com/bsv-blockchain/go-alert-system/app/webserver"
 )
@@ -25,19 +24,11 @@ func main() {
 		_appConfig.CloseAll(context.Background())
 	}()
 
-	// Ensure we have the genesis alert in the database
-	if err = models.CreateGenesisAlert(
-		context.Background(), model.WithAllDependencies(_appConfig),
-	); err != nil {
-		_appConfig.Services.Log.Fatalf("error creating genesis alert: %s", err.Error())
-	}
-
-	// Ensure that RPC connection is valid
-	if !_appConfig.DisableRPCVerification {
-		if _, err = _appConfig.Services.Node.BestBlockHash(context.Background()); err != nil {
-			_appConfig.Services.Log.Errorf("error talking to Bitcoin node with supplied RPC credentials: %s", err.Error())
-			return
-		}
+	// Check the RPC connection (unless disabled), refuse development genesis keys outside regtest,
+	// and make sure the genesis alert is in the database
+	ctx := context.Background()
+	if err = checkTrustRoot(ctx, _appConfig, &trustRootCheck{node: _appConfig.Services.Node}); err != nil {
+		_appConfig.Services.Log.Fatalf("refusing to start: %s", err.Error())
 	}
 
 	// Create the p2p server
