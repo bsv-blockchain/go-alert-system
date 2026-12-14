@@ -9,7 +9,6 @@ import (
 
 	"github.com/bsv-blockchain/go-alert-system/app/config"
 	"github.com/bsv-blockchain/go-alert-system/app/models"
-	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 	"github.com/bsv-blockchain/go-alert-system/app/p2p"
 	"github.com/bsv-blockchain/go-alert-system/app/webserver"
 )
@@ -25,32 +24,11 @@ func main() {
 		_appConfig.CloseAll(context.Background())
 	}()
 
-	// Check the RPC connection (unless disabled) and refuse development genesis keys outside regtest
-	// before they are stored. The chain is always checked when development keys are configured,
-	// even with RPC verification disabled, since nothing else stops them being trusted.
+	// Check the RPC connection (unless disabled), refuse development genesis keys outside regtest,
+	// and make sure the genesis alert is in the database
 	ctx := context.Background()
-	trustRoot := &trustRootCheck{node: _appConfig.Services.Node}
-	if err = trustRoot.verify(ctx, _appConfig.GenesisKeys, !_appConfig.DisableRPCVerification); err != nil {
+	if err = checkTrustRoot(ctx, _appConfig, &trustRootCheck{node: _appConfig.Services.Node}); err != nil {
 		_appConfig.Services.Log.Fatalf("refusing to start: %s", err.Error())
-	}
-
-	// Ensure we have the genesis alert in the database
-	if err = models.CreateGenesisAlert(ctx, model.WithAllDependencies(_appConfig)); err != nil {
-		_appConfig.Services.Log.Fatalf("error creating genesis alert: %s", err.Error())
-	}
-
-	// The active keys in the datastore are the trust root, and a persisted datastore can hold
-	// keys from an earlier configuration, so check them too
-	var activeKeys []*models.PublicKey
-	if activeKeys, err = models.GetActivePublicKey(ctx, nil, model.WithAllDependencies(_appConfig)); err != nil {
-		_appConfig.Services.Log.Fatalf("error getting the active public keys: %s", err.Error())
-	}
-	keys := make([]string, 0, len(activeKeys))
-	for _, key := range activeKeys {
-		keys = append(keys, key.Key)
-	}
-	if err = trustRoot.verify(ctx, keys, false); err != nil {
-		_appConfig.Services.Log.Fatalf("refusing to start: active key set in the datastore: %s", err.Error())
 	}
 
 	// Create the p2p server
