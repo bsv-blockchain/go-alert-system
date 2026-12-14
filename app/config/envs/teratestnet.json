@@ -1,0 +1,87 @@
+{
+    "alert_processing_interval": "5m",
+    "alert_webhook_url": "",
+    "bitcoin_config_path": "",
+    "datastore": {
+        "auto_migrate": true,
+        "debug": true,
+        "engine": "sqlite",
+        "password": "",
+        "sql_read": {
+            "driver": "postgresql",
+            "host": "localhost",
+            "max_connection_idle_time": "20s",
+            "max_connection_time": "20s",
+            "max_idle_connections": 2,
+            "max_open_connections": 5,
+            "name": "alert_system_db",
+            "password": "postgres",
+            "port": "5432",
+            "replica": true,
+            "skip_initialize_with_version": true,
+            "ssl_mode": "disable",
+            "time_zone": "UTC",
+            "tx_timeout": "20s",
+            "user": "postgres"
+        },
+        "sql_write": {
+            "driver": "postgresql",
+            "host": "localhost",
+            "max_connection_idle_time": "20s",
+            "max_connection_time": "20s",
+            "max_idle_connections": 2,
+            "max_open_connections": 5,
+            "name": "alert_system_db",
+            "password": "postgres",
+            "port": "5432",
+            "replica": false,
+            "skip_initialize_with_version": true,
+            "ssl_mode": "disable",
+            "time_zone": "UTC",
+            "tx_timeout": "20s",
+            "user": "postgres"
+        },
+        "sqlite": {
+            "database_path": "alert_system_teratestnet_datastore.db",
+            "shared": false
+        },
+        "table_prefix": "alert_system_teratestnet"
+    },
+    "disable_rpc_verification": false,
+    "environment": "teratestnet",
+    "genesis_keys": [
+        "02d970ab143bf8457799f6f79e784a78310b8664487530c38861a4b5315fa6a582",
+        "0293e70eeb4aab92fcef55c932fa27b7beb96649cf35cb3a153a8025711b94c154",
+        "03bbc049248e68d1f8abfa3022afe772f0188eee56026f2c89a840b9fff4695825",
+        "023f0dfbb4b724780186e34e88546e25c9edbb184558a53ac1be9b4ee90f816479",
+        "026a2695e87cc332f478967efb5c924c03e31c57442edb7e987c789aba500232cf"
+    ],
+    "log_level": "info",
+    "log_output_file": "",
+    "p2p": {
+        "alert_system_protocol_id": "/bitcoin-teratestnet/alert-system/1.0.0",
+        "allow_private_ip_addresses": false,
+        "bootstrap_peer": "",
+        "bootstrap_peers": [],
+        "broadcast_ip": "",
+        "dht_mode": "client",
+        "ip": "0.0.0.0",
+        "port": "9906",
+        "private_key_path": "",
+        "topic_name": "bitcoin_alert_system_teratestnet"
+    },
+    "request_logging": true,
+    "rpc_connections": [
+        {
+            "host": "http://localhost:18332",
+            "password": "galt",
+            "user": "galt"
+        }
+    ],
+    "web_server": {
+        "idle_timeout": "60s",
+        "port": "3000",
+        "read_timeout": "15s",
+        "write_timeout": "15s"
+    }
+}

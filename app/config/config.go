@@ -23,6 +23,7 @@ const (
 	EnvironmentTest           = "test"                         // Environment for testing
 	EnvironmentTestnet        = "testnet"                      // Environment for testnet
 	EnvironmentStn            = "stn"                          // Environment for STN testing
+	EnvironmentTeratestnet    = "teratestnet"                  // Environment for the Teranode test network
 )
 
 // Local variables for configuration
@@ -34,6 +35,7 @@ var (
 		EnvironmentTest,
 		EnvironmentTestnet,
 		EnvironmentStn,
+		EnvironmentTeratestnet,
 	}
 )
 

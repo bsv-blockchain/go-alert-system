@@ -24,6 +24,14 @@ func TestNetworkDefaults(t *testing.T) {
 		"02dfb76a88100c2b6cd7ad9c051bc9ef9daf74c9fa13a99cb870865a046a9772f1",
 	}
 
+	teratestnetKeys := []string{
+		"02d970ab143bf8457799f6f79e784a78310b8664487530c38861a4b5315fa6a582",
+		"0293e70eeb4aab92fcef55c932fa27b7beb96649cf35cb3a153a8025711b94c154",
+		"03bbc049248e68d1f8abfa3022afe772f0188eee56026f2c89a840b9fff4695825",
+		"023f0dfbb4b724780186e34e88546e25c9edbb184558a53ac1be9b4ee90f816479",
+		"026a2695e87cc332f478967efb5c924c03e31c57442edb7e987c789aba500232cf",
+	}
+
 	tests := []struct {
 		environment string
 		want        Network
@@ -50,6 +58,14 @@ func TestNetworkDefaults(t *testing.T) {
 				GenesisKeys: testnetKeys,
 				ProtocolID:  "/bitcoin-stn/alert-system/0.0.1",
 				TopicName:   "bitcoin_alert_system_stn",
+			},
+		},
+		{
+			environment: EnvironmentTeratestnet,
+			want: Network{
+				GenesisKeys: teratestnetKeys,
+				ProtocolID:  "/bitcoin-teratestnet/alert-system/1.0.0",
+				TopicName:   "bitcoin_alert_system_teratestnet",
 			},
 		},
 	}
@@ -93,7 +109,7 @@ func TestNetworkDefaults(t *testing.T) {
 	})
 
 	t.Run("matches LoadConfigFile", func(t *testing.T) {
-		for _, environment := range []string{EnvironmentMainnet, EnvironmentTestnet, EnvironmentStn} {
+		for _, environment := range []string{EnvironmentMainnet, EnvironmentTestnet, EnvironmentStn, EnvironmentTeratestnet} {
 			t.Setenv(EnvironmentKey, environment)
 
 			c, err := LoadConfigFile()
