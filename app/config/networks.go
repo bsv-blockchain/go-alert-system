@@ -25,7 +25,7 @@ type networkFile struct {
 
 // NetworkDefaults returns the genesis keys, protocol ID and topic name of the
 // embedded config for environment (e.g. EnvironmentMainnet, EnvironmentTestnet,
-// EnvironmentStn). Unlike LoadConfigFile, it reads no environment variables and
+// EnvironmentStn, EnvironmentTeratestnet). Unlike LoadConfigFile, it reads no environment variables and
 // touches no global state, so it is safe for applications that embed the alert
 // system and need the network defaults without loading a full config.
 func NetworkDefaults(environment string) (Network, error) {
