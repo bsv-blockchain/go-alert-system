@@ -57,6 +57,7 @@
     "p2p": {
         "alert_system_protocol_id": "/bitcoin/alert-system/0.0.1",
         "bootstrap_peer": "",
+        "bootstrap_peers": [],
         "ip": "192.168.1.1",
         "port": "8000",
         "private_key_path": "/path/to/private/key"

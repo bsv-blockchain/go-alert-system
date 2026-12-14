@@ -37,12 +37,11 @@ func (s *Server) initDHT(ctx context.Context) (*dht.IpfsDHT, error) {
 		return nil, err
 	}
 
-	// Append the bootstrap nodes
-	peers := dht.DefaultBootstrapPeers
-	if s.config.P2P.BootstrapPeer != "" {
-		// Connect to the chosen ipfs nodes
+	// Append the configured bootstrap peers to the public IPFS ones
+	peers := append([]multiaddr.Multiaddr{}, dht.DefaultBootstrapPeers...)
+	for _, addr := range s.config.P2P.AllBootstrapPeers() {
 		var pubPeer multiaddr.Multiaddr
-		if pubPeer, err = multiaddr.NewMultiaddr(s.config.P2P.BootstrapPeer); err != nil {
+		if pubPeer, err = multiaddr.NewMultiaddr(addr); err != nil {
 			return nil, err
 		}
 		peers = append(peers, pubPeer)

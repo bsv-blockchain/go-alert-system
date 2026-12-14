@@ -106,6 +106,7 @@ type (
 		AlertSystemProtocolID string        `json:"alert_system_protocol_id" mapstructure:"alert_system_protocol_id"` // AlertSystemProtocolID is the protocol ID to use on the libp2p network for alert system communication
 		DHTMode               string        `json:"dht_mode"`
 		BootstrapPeer         string        `json:"bootstrap_peer" mapstructure:"bootstrap_peer"`                         // BootstrapPeer is the bootstrap peer for the libp2p network
+		BootstrapPeers        []string      `json:"bootstrap_peers" mapstructure:"bootstrap_peers"`                       // BootstrapPeers are additional bootstrap peers; peers that sync count toward discovery
 		BroadcastIP           string        `json:"broadcast_ip" mapstructure:"broadcast_ip"`                             // BroadcastIP is the public facing IP address to broadcast to other peers
 		IP                    string        `json:"ip" mapstructure:"ip"`                                                 // IP is the IP address for the P2P server
 		Port                  string        `json:"port" mapstructure:"port"`                                             // Port is the port for the P2P server
