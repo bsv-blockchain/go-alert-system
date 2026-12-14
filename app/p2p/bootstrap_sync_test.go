@@ -220,3 +220,15 @@ func TestServer_discoverPeers_noPeersEndsUnconnected(t *testing.T) {
 	require.False(t, a.connected)
 	require.Equal(t, 0, a.activePeers)
 }
+
+// TestServer_peerSyncTimeout proves one peer attempt is given at least the configured sync
+// timeout, so a sync still within that limit isn't cancelled partway through storing alerts.
+func TestServer_peerSyncTimeout(t *testing.T) {
+	s := newTestServer(t)
+
+	s.config.P2P.SyncTimeout = 5 * time.Minute
+	require.Equal(t, peerConnectTimeout+5*time.Minute, s.peerSyncTimeout())
+
+	s.config.P2P.SyncTimeout = 0
+	require.Equal(t, peerConnectTimeout+config.DefaultSyncTimeout, s.peerSyncTimeout())
+}

@@ -665,9 +665,9 @@ func (s *Server) processAlerts(ctx context.Context) error {
 	return nil
 }
 
-// peerSyncTimeout bounds one attempt to connect to and sync from a single peer, so an
-// unreachable or hung peer (bootstrap or found on the DHT) cannot stall a discovery run.
-const peerSyncTimeout = 30 * time.Second
+// peerConnectTimeout is the part of one peer attempt allowed for connecting to the peer and
+// opening the alert system stream, before the sync exchange itself starts.
+const peerConnectTimeout = 30 * time.Second
 
 // discoverPeers syncs with peers until at least 2 have synced or the run's time is up. Each
 // pass retries the configured bootstrap peers that haven't synced yet, then looks for peers
@@ -813,9 +813,22 @@ func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]
 	}
 }
 
+// peerSyncTimeout bounds one attempt to connect to and sync from a single peer, so an
+// unreachable or hung peer (bootstrap or found on the DHT) cannot stall a discovery run.
+// It covers the connect and the whole sync exchange, which is itself limited by the
+// configured sync timeout: a shorter bound would cancel the storing of alerts partway
+// through a sync that is still within that limit.
+func (s *Server) peerSyncTimeout() time.Duration {
+	syncTimeout := s.config.P2P.SyncTimeout
+	if syncTimeout <= 0 {
+		syncTimeout = config.DefaultSyncTimeout
+	}
+	return peerConnectTimeout + syncTimeout
+}
+
 // syncWithPeerBounded is syncWithPeer bounded by peerSyncTimeout
 func (s *Server) syncWithPeerBounded(ctx context.Context, info peer.AddrInfo) bool {
-	syncCtx, cancel := context.WithTimeout(ctx, peerSyncTimeout)
+	syncCtx, cancel := context.WithTimeout(ctx, s.peerSyncTimeout())
 	defer cancel()
 	return s.syncWithPeer(syncCtx, info)
 }
