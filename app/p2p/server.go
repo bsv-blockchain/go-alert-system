@@ -665,19 +665,29 @@ func (s *Server) processAlerts(ctx context.Context) error {
 	return nil
 }
 
-// discoverPeers syncs with the configured bootstrap peers, then looks for peers advertising
-// the alert topics, until at least 2 peers have synced. Bootstrap peers count toward that
-// total, so a node whose only reachable peers are its bootstrap peers (for example one in
-// another network that can only dial public addresses) can still finish discovery.
+// peerSyncTimeout bounds one attempt to connect to and sync from a single peer, so an
+// unreachable or hung peer (bootstrap or found on the DHT) cannot stall a discovery run.
+const peerSyncTimeout = 30 * time.Second
+
+// discoverPeers syncs with peers until at least 2 have synced or the run's time is up. Each
+// pass retries the configured bootstrap peers that haven't synced yet, then looks for peers
+// advertising the alert topics. Bootstrap peers count toward the total, so a node whose only
+// reachable peers are its bootstrap peers (for example one behind NAT that can only dial
+// public addresses) still finishes.
+//
+// A run is bounded by the peer discovery interval. Without that bound, a node that can reach
+// fewer than 2 peers (a bootstrap peer restarting is enough) would search forever, never retry
+// its bootstrap peers and block every later run, so it would stop syncing and, with its only
+// connection gone, stop receiving gossip. When the time is up, a run that synced at least one
+// peer still counts as connected; one that synced none leaves the next run to try again.
 func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.RoutingDiscovery) error {
 	s.config.Services.Log.Infof("Running peer discovery at %s", time.Now().String())
 
-	// Sync with the configured bootstrap peers first; each one that syncs counts
-	connected := s.syncBootstrapPeers(ctx)
+	runCtx, cancel := context.WithTimeout(ctx, s.discoveryRunTimeout())
+	defer cancel()
 
-	// Look for others who have announced and attempt to connect to them
-OUTER:
-	for {
+	synced := make(map[peer.ID]struct{})
+	for len(synced) < 2 {
 		select {
 		case <-s.quitPeerDiscoveryChannel:
 			s.config.Services.Log.Infof("stopping peer discovery process from channel")
@@ -685,48 +695,99 @@ OUTER:
 		case <-ctx.Done():
 			s.config.Services.Log.Infof("stopping peer discovery process from context")
 			return nil
+		case <-runCtx.Done():
+			s.finishDiscovery(synced, true)
+			return nil
 		default:
-			if connected < 2 {
-				for _, topicName := range s.topicNames {
-					s.config.Services.Log.Debugf("searching for peers for topic %s..\n", topicName)
+		}
 
-					var peerChan <-chan peer.AddrInfo
-					var err error
-					if peerChan, err = routingDiscovery.FindPeers(ctx, topicName, discovery.TTL(1*time.Minute)); err != nil {
-						return err
-					}
+		// Retried on every pass: a bootstrap peer that was restarting a moment ago may be back.
+		s.syncBootstrapPeersInto(runCtx, synced)
+		if len(synced) >= 2 {
+			break
+		}
+		if routingDiscovery == nil {
+			// No DHT to search: wait, then try the bootstrap peers again.
+			s.pause(runCtx, time.Second)
+			continue
+		}
 
-					// Loop through all peers found
-					for foundPeer := range peerChan {
-						if s.syncWithPeer(ctx, foundPeer) {
-							connected++
-						}
-					}
-					time.Sleep(1 * time.Second)
+		for _, topicName := range s.topicNames {
+			s.config.Services.Log.Debugf("searching for peers for topic %s..\n", topicName)
+
+			peerChan, err := routingDiscovery.FindPeers(runCtx, topicName, discovery.TTL(1*time.Minute))
+			if err != nil {
+				if runCtx.Err() != nil {
+					break
 				}
-			} else {
-				break OUTER
+				return err
+			}
+
+			// Loop through all peers found
+			for foundPeer := range peerChan {
+				if _, done := synced[foundPeer.ID]; done || len(synced) >= 2 {
+					continue
+				}
+				if s.syncWithPeerBounded(runCtx, foundPeer) {
+					synced[foundPeer.ID] = struct{}{}
+				}
 			}
 		}
+		s.pause(runCtx, time.Second)
 	}
-
-	// We are connected
-	s.config.Services.Log.Debugf("peer discovery complete")
-	s.config.Services.Log.Debugf("connected to %d peers\n", len(s.host.Network().Peers()))
-	s.config.Services.Log.Debugf("peerstore has %d peers\n", len(s.host.Peerstore().Peers()))
-	s.config.Services.Log.Infof("Successfully discovered %d active peers at %s", connected, time.Now().String())
-	s.activePeers = connected
-	s.connected = true
+	s.finishDiscovery(synced, false)
 	return nil
 }
 
+// finishDiscovery records the result of a discovery run
+func (s *Server) finishDiscovery(synced map[peer.ID]struct{}, timedOut bool) {
+	connected := len(synced)
+	s.config.Services.Log.Debugf("peer discovery complete")
+	s.config.Services.Log.Debugf("connected to %d peers\n", len(s.host.Network().Peers()))
+	s.config.Services.Log.Debugf("peerstore has %d peers\n", len(s.host.Peerstore().Peers()))
+	if timedOut {
+		s.config.Services.Log.Warnf("peer discovery ran out of time with %d synced peers (wanted 2) at %s", connected, time.Now().String())
+	} else {
+		s.config.Services.Log.Infof("Successfully discovered %d active peers at %s", connected, time.Now().String())
+	}
+	s.activePeers = connected
+	if connected > 0 {
+		s.connected = true
+	}
+}
+
+// discoveryRunTimeout is how long one discovery run may take: the discovery interval, so a
+// run always ends before the next one is due
+func (s *Server) discoveryRunTimeout() time.Duration {
+	if d := s.config.P2P.PeerDiscoveryInterval; d > 0 {
+		return d
+	}
+	return config.DefaultPeerDiscoveryInterval
+}
+
+// pause waits for d, or until ctx ends
+func (s *Server) pause(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 // syncBootstrapPeers syncs with every configured bootstrap peer and returns how many synced.
-// Each entry is resolved to a peer ID before dialing, and a peer ID already synced this run is
-// skipped, so the same peer reachable under two different addresses only counts once. Each
-// sync is bounded by its own timeout, so one unreachable or hung bootstrap peer cannot stall
-// the rest of the run.
 func (s *Server) syncBootstrapPeers(ctx context.Context) int {
-	synced := 0
+	synced := make(map[peer.ID]struct{})
+	s.syncBootstrapPeersInto(ctx, synced)
+	return len(synced)
+}
+
+// syncBootstrapPeersInto syncs with each configured bootstrap peer not already in synced and
+// adds the ones that sync. Each entry is resolved to a peer ID before dialing, and a peer ID
+// seen this call or already in synced is skipped, so the same peer reachable under two
+// different addresses only counts once. Each sync is bounded by peerSyncTimeout, so one
+// unreachable or hung bootstrap peer cannot stall the rest.
+func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]struct{}) {
 	seen := make(map[peer.ID]struct{})
 	for _, addr := range s.config.P2P.AllBootstrapPeers() {
 		ma, err := maddr.NewMultiaddr(addr)
@@ -743,15 +804,20 @@ func (s *Server) syncBootstrapPeers(ctx context.Context) int {
 			continue
 		}
 		seen[info.ID] = struct{}{}
-
-		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		ok := s.syncWithPeer(syncCtx, *info)
-		cancel()
-		if ok {
-			synced++
+		if _, done := synced[info.ID]; done {
+			continue
+		}
+		if s.syncWithPeerBounded(ctx, *info) {
+			synced[info.ID] = struct{}{}
 		}
 	}
-	return synced
+}
+
+// syncWithPeerBounded is syncWithPeer bounded by peerSyncTimeout
+func (s *Server) syncWithPeerBounded(ctx context.Context, info peer.AddrInfo) bool {
+	syncCtx, cancel := context.WithTimeout(ctx, peerSyncTimeout)
+	defer cancel()
+	return s.syncWithPeer(syncCtx, info)
 }
 
 // syncWithPeer connects to a peer, opens an alert system stream and syncs alerts from it.

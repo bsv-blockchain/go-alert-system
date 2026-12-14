@@ -3,6 +3,7 @@ package p2p
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
@@ -155,4 +156,67 @@ func TestServer_syncWithPeer_closesStreamOnSyncError(t *testing.T) {
 	conns := hostA.Network().ConnsToPeer(hostB.ID())
 	require.Len(t, conns, 1)
 	require.Empty(t, conns[0].GetStreams(), "the stream to the peer must not be left open after a failed sync")
+}
+
+// TestServer_discoverPeers_retriesBootstrapPeer proves a bootstrap peer that can't be synced
+// when a run starts (restarting, say) is retried during the run and synced once it is back,
+// and that a run reaching only that one peer still ends, by the discovery interval, connected.
+// Before, the bootstrap peers were tried once per run and a run short of 2 peers never ended,
+// which left a NAT'd node with no connection, no sync and no gossip until it was restarted.
+func TestServer_discoverPeers_retriesBootstrapPeer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mn, err := mocknet.FullMeshLinked(2)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB := mn.Hosts()[0], mn.Hosts()[1]
+
+	b := newTestServer(t)
+	b.host = hostB
+	storeAlert(t, b.config, signedAlertBytes(t, b.config, models.AlertTypeInformational, 1))
+
+	a := newTestServer(t)
+	a.host = hostA
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.PeerDiscoveryInterval = 4 * time.Second
+	a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB)}
+
+	// hostB starts answering sync streams only after the run has started.
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		serveSync(ctx, hostB, b)
+	}()
+
+	start := time.Now()
+	require.NoError(t, a.discoverPeers(ctx, nil))
+	require.Less(t, time.Since(start), 10*time.Second, "the run must end by the discovery interval")
+	require.True(t, a.connected, "one synced bootstrap peer is enough to count as connected")
+	require.Equal(t, 1, a.activePeers)
+
+	got, getErr := models.GetLatestAlert(ctx, nil, model.WithAllDependencies(a.config))
+	require.NoError(t, getErr)
+	require.Equal(t, uint32(1), got.SequenceNumber, "the retried bootstrap peer's alert should have been synced")
+}
+
+// TestServer_discoverPeers_noPeersEndsUnconnected proves a run that can reach nobody still
+// ends by the discovery interval, leaving the node unconnected for the next run to retry.
+func TestServer_discoverPeers_noPeersEndsUnconnected(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mn, err := mocknet.FullMeshLinked(1)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+
+	a := newTestServer(t)
+	a.host = mn.Hosts()[0]
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.PeerDiscoveryInterval = 2 * time.Second
+
+	start := time.Now()
+	require.NoError(t, a.discoverPeers(ctx, nil))
+	require.Less(t, time.Since(start), 6*time.Second)
+	require.False(t, a.connected)
+	require.Equal(t, 0, a.activePeers)
 }
