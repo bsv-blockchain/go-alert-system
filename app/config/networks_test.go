@@ -112,7 +112,7 @@ func TestNetworkDefaults(t *testing.T) {
 		// The mixed-case entries follow a different network, so a loader that skips their
 		// file would keep the previous network's settings and fail the comparison
 		for _, environment := range []string{
-			EnvironmentMainnet, EnvironmentTestnet, EnvironmentStn, EnvironmentTeratestnet,
+			EnvironmentMainnet, EnvironmentTestnet, EnvironmentTeratestnet, EnvironmentStn,
 			"TeraTestnet", "MAINNET", "Testnet",
 		} {
 			t.Setenv(EnvironmentKey, environment)
