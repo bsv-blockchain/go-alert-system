@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/util"
@@ -33,6 +34,10 @@ type StreamThread struct {
 	peer             peer.ID
 	stream           network.Stream
 	quitChannel      chan bool
+
+	// caughtUp is set once the peer has answered with its latest sequence and we hold
+	// everything up to it: the exchange completed, rather than ending early
+	caughtUp atomic.Bool
 }
 
 // LatestSequence will return the threads latest sequence
@@ -71,7 +76,16 @@ func (s *StreamThread) Sync(ctx context.Context) error {
 
 	s.config.Services.Log.Debugf("requested latest sequence in stream %s", s.stream.ID())
 
-	return s.ProcessSyncMessage(ctx)
+	if err = s.ProcessSyncMessage(ctx); err != nil {
+		return err
+	}
+	// The exchange also ends without an error when the peer hangs up, so only a completed
+	// one counts as a sync. Otherwise a peer that disconnects before replying would count
+	// as synced, and not be retried.
+	if !s.caughtUp.Load() {
+		return fmt.Errorf("%w: peer %s", ErrSyncIncomplete, s.peer.String())
+	}
+	return nil
 }
 
 // ProcessSyncMessage will process the sync message
@@ -145,6 +159,7 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 					return
 				}
 				if s.myLatestSequence >= s.latestSequence {
+					s.caughtUp.Store(true)
 					_ = s.stream.Close()
 					done <- nil
 					return
@@ -157,6 +172,7 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 					return
 				}
 				if s.myLatestSequence == s.latestSequence {
+					s.caughtUp.Store(true)
 					_ = s.stream.Close()
 					done <- nil
 					return
@@ -198,6 +214,11 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 		return nil
 	case err := <-done:
 		return err
+	case <-ctx.Done():
+		// The caller's deadline (a discovery run's, say) bounds the wait too, so a peer that
+		// never replies can't hold the caller past it. Closed for the same reason as below.
+		_ = s.stream.Close()
+		return fmt.Errorf("%w: peer %s: %w", ErrSyncTimeout, s.peer.String(), ctx.Err())
 	case <-time.After(s.syncTimeout()):
 		// Close the stream so the timeout itself terminates the exchange: it unblocks the
 		// reader goroutine's pending read (which then exits via the buffered done channel)
