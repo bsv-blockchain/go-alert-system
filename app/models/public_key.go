@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mrz1836/go-datastore"
+	"gorm.io/plugin/dbresolver"
 
 	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 	"github.com/bsv-blockchain/go-alert-system/utils"
@@ -73,8 +74,22 @@ func GetActivePublicKey(ctx context.Context, metadata *model.Metadata, opts ...m
 	}, opts...)
 }
 
-// getAllActivePublicKeys will get every active public key, without a page limit
+// getAllActivePublicKeys will get every active public key, without a page limit.
+// On a SQL engine it reads from the write database, so a key rotation sees the keys
+// the previous rotation activated even when a read replica lags behind
 func getAllActivePublicKeys(ctx context.Context, opts ...model.Options) ([]*PublicKey, error) {
+	if ds := model.NewBaseModel(model.NamePublicKey, opts...).Datastore(); ds != nil && datastore.IsSQLEngine(ds.Engine()) {
+		table := ds.Raw("").Statement.Quote(ds.GetTableName(model.TablePublicKeys))
+		query := "SELECT * FROM " + table +
+			" WHERE " + utils.FieldActive + " = TRUE AND " + utils.FieldDeletedAt + " IS NULL" +
+			" ORDER BY " + utils.FieldID + " ASC"
+		keys := make([]*PublicKey, 0)
+		if err := ds.Raw(query).Clauses(dbresolver.Write).WithContext(ctx).Scan(&keys).Error; err != nil {
+			return nil, err
+		}
+		return keys, nil
+	}
+
 	return getActivePublicKeys(ctx, nil, &datastore.QueryParams{
 		OrderByField:  utils.FieldID,
 		SortDirection: utils.SortAscending,

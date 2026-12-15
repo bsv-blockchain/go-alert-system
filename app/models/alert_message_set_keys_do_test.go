@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bitcoinschema/go-bitcoin"
 	"github.com/stretchr/testify/require"
@@ -243,4 +244,50 @@ func TestClearActivePublicKeys_TablePrefixes(t *testing.T) {
 			require.Empty(t, activeKeys(t, deps))
 		})
 	}
+}
+
+// TestGetAllActivePublicKeys reads every active key, past GetActivePublicKey's page of 10,
+// with its stored fields, and leaves out inactive and deleted rows
+func TestGetAllActivePublicKeys(t *testing.T) {
+	deps := loadWithTablePrefix(t, "alert_system_mainnet")
+	ctx := context.Background()
+	opts := model.WithAllDependencies(deps)
+
+	want := append([]string{}, deps.GenesisKeys...)
+	for _, pub := range newPubKeys(t, 7) {
+		pk := NewPublicKey(opts, model.New(), model.WithMetadata("source", "test"))
+		pk.Key = pub
+		pk.Active = true
+		pk.LastUpdateHash = "00000000000000000000000000000000000000000000000000000000000000bb"
+		require.NoError(t, pk.Save(ctx))
+		want = append(want, pub)
+	}
+
+	inactive := NewPublicKey(opts, model.New())
+	inactive.Key = newPubKeys(t, 1)[0]
+	require.NoError(t, inactive.Save(ctx))
+
+	deleted := NewPublicKey(opts, model.New())
+	deleted.Key = newPubKeys(t, 1)[0]
+	deleted.Active = true
+	deleted.DeletedAt.Valid = true
+	deleted.DeletedAt.Time = time.Now().UTC()
+	require.NoError(t, deleted.Save(ctx))
+
+	keys, err := getAllActivePublicKeys(ctx, opts)
+	require.NoError(t, err)
+	got := make([]string, 0, len(keys))
+	for i, k := range keys {
+		got = append(got, k.Key)
+		require.NotZero(t, k.ID)
+		require.False(t, k.CreatedAt.IsZero())
+		if i > 0 {
+			require.Greater(t, k.ID, keys[i-1].ID, "ordered by id")
+		}
+		if i >= len(deps.GenesisKeys) {
+			require.Equal(t, "test", k.Metadata["source"])
+			require.Len(t, k.LastUpdateHash, 64)
+		}
+	}
+	require.Equal(t, want, got)
 }

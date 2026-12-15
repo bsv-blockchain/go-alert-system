@@ -77,9 +77,8 @@ func (a *AlertMessageSetKeys) Do(ctx context.Context) error {
 
 	opts := model.WithAllDependencies(a.Config())
 
-	// Read everything first: a datastore transaction only supports writes.
-	// The active set comes through the read path (GetModels can't be forced to the
-	// writer), so a deployment with a lagging read replica can still see a stale set
+	// Read everything first, from the writer: a datastore transaction only supports
+	// writes, and a lagging read replica could miss keys a previous rotation activated
 	active, err := getAllActivePublicKeys(ctx, opts)
 	if err != nil {
 		return err
