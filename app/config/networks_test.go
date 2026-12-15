@@ -109,7 +109,12 @@ func TestNetworkDefaults(t *testing.T) {
 	})
 
 	t.Run("matches LoadConfigFile", func(t *testing.T) {
-		for _, environment := range []string{EnvironmentMainnet, EnvironmentTestnet, EnvironmentStn, EnvironmentTeratestnet} {
+		// The mixed-case entries follow a different network, so a loader that skips their
+		// file would keep the previous network's settings and fail the comparison
+		for _, environment := range []string{
+			EnvironmentMainnet, EnvironmentTestnet, EnvironmentStn, EnvironmentTeratestnet,
+			"TeraTestnet", "MAINNET", "Testnet",
+		} {
 			t.Setenv(EnvironmentKey, environment)
 
 			c, err := LoadConfigFile()

@@ -185,8 +185,8 @@ func LoadConfigFile() (_appConfig *Config, err error) {
 		RPCConnections: make([]RPCConfig, 0),
 	}
 
-	// Check the environment we are running
-	environment := os.Getenv(EnvironmentKey)
+	// Check the environment we are running (case-insensitive: the embedded files are lower case)
+	environment := strings.ToLower(os.Getenv(EnvironmentKey))
 	if !isValidEnvironment(environment) {
 		err = ErrInvalidEnvironment
 		return nil, err
@@ -233,6 +233,7 @@ func LoadConfigFile() (_appConfig *Config, err error) {
 		}
 	} else {
 		// Loop through the various environment files
+		found := false
 		for _, file := range files {
 			if file.Name() == environment+".json" {
 				var f fs.File
@@ -242,7 +243,13 @@ func LoadConfigFile() (_appConfig *Config, err error) {
 				if err = viper.ReadConfig(f); err != nil {
 					return nil, err
 				}
+				found = true
 			}
+		}
+
+		// Without a file, viper would silently keep whatever config it read last
+		if !found {
+			return nil, fmt.Errorf("%w: no embedded config for %q", ErrInvalidEnvironment, environment)
 		}
 	}
 
