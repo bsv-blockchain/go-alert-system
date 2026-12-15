@@ -3,6 +3,7 @@ package p2p
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +21,16 @@ import (
 
 // serveSync makes h answer alert system sync streams from s, as Server.Start does
 func serveSync(ctx context.Context, h host.Host, s *Server) {
-	h.SetStreamHandler(protocol.ID(s.config.P2P.AlertSystemProtocolID), func(stream network.Stream) {
+	h.SetStreamHandler(protocol.ID(s.config.P2P.AlertSystemProtocolID), syncHandler(ctx, s))
+}
+
+// syncHandler answers an alert system sync stream from s, as Server.Start does
+func syncHandler(ctx context.Context, s *Server) network.StreamHandler {
+	return func(stream network.Stream) {
 		t := StreamThread{stream: stream, config: s.config, ctx: ctx, peer: stream.Conn().RemotePeer()}
 		_ = t.ProcessSyncMessage(ctx)
 		_ = stream.Close()
-	})
+	}
 }
 
 // p2pAddr returns h's first listen address with its peer ID appended
@@ -336,4 +342,88 @@ func TestServerDiscoverPeersStalledPeerEndsByRunDeadline(t *testing.T) {
 	}
 	require.False(t, a.connected)
 	require.Equal(t, 0, a.activePeers)
+}
+
+// TestServerDiscoverPeersRotatesFirstBootstrapPeer proves a stalled bootstrap peer can't use
+// up every run's time by always being tried first: the next run starts with the peer after
+// it, which syncs.
+func TestServerDiscoverPeersRotatesFirstBootstrapPeer(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(3)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB, hostC := mn.Hosts()[0], mn.Hosts()[1], mn.Hosts()[2]
+
+	c := newTestServer(t)
+	c.host = hostC
+	storeAlert(t, c.config, signedAlertBytes(t, c.config, models.AlertTypeInformational, 1))
+	serveSync(t.Context(), hostC, c)
+
+	a := newTestServer(t)
+	a.host = hostA
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.PeerDiscoveryInterval = 2 * time.Second
+	a.config.P2P.SyncTimeout = time.Hour
+	a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB), p2pAddr(t, hostC)}
+	stallSync(hostB, a.config.P2P.AlertSystemProtocolID)
+
+	// The first run starts with the stalled peer, which holds it to its deadline
+	require.NoError(t, a.discoverPeers(t.Context(), nil))
+	require.False(t, a.connected)
+
+	require.NoError(t, a.discoverPeers(t.Context(), nil))
+	require.True(t, a.connected, "the second run must start with the other bootstrap peer")
+	require.Equal(t, 1, a.activePeers)
+
+	got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
+	require.NoError(t, getErr)
+	require.Equal(t, uint32(1), got.SequenceNumber)
+}
+
+// TestServerDiscoverPeersHangUpIsNotSynced proves a peer that hangs up before replying
+// doesn't count as synced, so it is retried in the same run (and synced once it answers),
+// rather than counting toward the threshold with nothing synced from it.
+func TestServerDiscoverPeersHangUpIsNotSynced(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(2)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB := mn.Hosts()[0], mn.Hosts()[1]
+
+	b := newTestServer(t)
+	b.host = hostB
+	storeAlert(t, b.config, signedAlertBytes(t, b.config, models.AlertTypeInformational, 1))
+
+	// hostB hangs up on its first sync stream, then answers
+	var attempts atomic.Int32
+	serve := syncHandler(t.Context(), b)
+	hostB.SetStreamHandler(protocol.ID(b.config.P2P.AlertSystemProtocolID), func(stream network.Stream) {
+		if attempts.Add(1) == 1 {
+			_ = stream.Close()
+			return
+		}
+		serve(stream)
+	})
+
+	a := newTestServer(t)
+	a.host = hostA
+	target := peer.AddrInfo{ID: hostB.ID(), Addrs: hostB.Addrs()}
+
+	t.Run("the hang-up is not a sync", func(t *testing.T) {
+		require.False(t, a.syncWithPeer(t.Context(), target))
+	})
+
+	t.Run("the peer is retried in the run and synced", func(t *testing.T) {
+		attempts.Store(0)
+		a.quitPeerDiscoveryChannel = make(chan bool, 1)
+		a.config.P2P.PeerDiscoveryInterval = 3 * time.Second
+		a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB)}
+
+		require.NoError(t, a.discoverPeers(t.Context(), nil))
+		require.True(t, a.connected)
+		require.Equal(t, 1, a.activePeers)
+		require.GreaterOrEqual(t, attempts.Load(), int32(2), "the peer must have been retried")
+
+		got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
+		require.NoError(t, getErr)
+		require.Equal(t, uint32(1), got.SequenceNumber)
+	})
 }

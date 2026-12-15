@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/util"
@@ -33,6 +34,10 @@ type StreamThread struct {
 	peer             peer.ID
 	stream           network.Stream
 	quitChannel      chan bool
+
+	// caughtUp is set once the peer has answered with its latest sequence and we hold
+	// everything up to it: the exchange completed, rather than ending early
+	caughtUp atomic.Bool
 }
 
 // LatestSequence will return the threads latest sequence
@@ -71,7 +76,16 @@ func (s *StreamThread) Sync(ctx context.Context) error {
 
 	s.config.Services.Log.Debugf("requested latest sequence in stream %s", s.stream.ID())
 
-	return s.ProcessSyncMessage(ctx)
+	if err = s.ProcessSyncMessage(ctx); err != nil {
+		return err
+	}
+	// The exchange also ends without an error when the peer hangs up, so only a completed
+	// one counts as a sync. Otherwise a peer that disconnects before replying would count
+	// as synced, and not be retried.
+	if !s.caughtUp.Load() {
+		return fmt.Errorf("%w: peer %s", ErrSyncIncomplete, s.peer.String())
+	}
+	return nil
 }
 
 // ProcessSyncMessage will process the sync message
@@ -145,6 +159,7 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 					return
 				}
 				if s.myLatestSequence >= s.latestSequence {
+					s.caughtUp.Store(true)
 					_ = s.stream.Close()
 					done <- nil
 					return
@@ -157,6 +172,7 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 					return
 				}
 				if s.myLatestSequence == s.latestSequence {
+					s.caughtUp.Store(true)
 					_ = s.stream.Close()
 					done <- nil
 					return

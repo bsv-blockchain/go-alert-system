@@ -64,6 +64,7 @@ type Server struct {
 	quitPeerDiscoveryChannel      chan bool
 	quitPeerInitializationChannel chan bool
 	activePeers                   int
+	discoveryRuns                 int // discovery runs started, to rotate which bootstrap peer goes first
 	// peers         []peer.AddrInfo
 }
 
@@ -686,8 +687,12 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.R
 	runCtx, cancel := context.WithTimeout(ctx, s.discoveryRunTimeout())
 	defer cancel()
 
+	// Each run, and each pass within it, starts with a different bootstrap peer
+	first := s.discoveryRuns
+	s.discoveryRuns++
+
 	synced := make(map[peer.ID]struct{})
-	for len(synced) < 2 {
+	for ; len(synced) < 2; first++ {
 		select {
 		case <-s.quitPeerDiscoveryChannel:
 			s.config.Services.Log.Infof("stopping peer discovery process from channel")
@@ -702,7 +707,7 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.R
 		}
 
 		// Retried on every pass: a bootstrap peer that was restarting a moment ago may be back.
-		s.syncBootstrapPeersInto(runCtx, synced)
+		s.syncBootstrapPeersInto(runCtx, synced, first)
 		if len(synced) >= 2 {
 			break
 		}
@@ -778,16 +783,37 @@ func (s *Server) pause(ctx context.Context, d time.Duration) {
 // syncBootstrapPeers syncs with every configured bootstrap peer and returns how many synced.
 func (s *Server) syncBootstrapPeers(ctx context.Context) int {
 	synced := make(map[peer.ID]struct{})
-	s.syncBootstrapPeersInto(ctx, synced)
+	s.syncBootstrapPeersInto(ctx, synced, 0)
 	return len(synced)
 }
 
 // syncBootstrapPeersInto syncs with each configured bootstrap peer not already in synced and
-// adds the ones that sync. Each entry is resolved to a peer ID before dialing, and a peer ID
-// seen this call or already in synced is skipped, so the same peer reachable under two
-// different addresses only counts once. Each sync is bounded (see syncWithPeer), so one
-// unreachable or hung bootstrap peer cannot stall the rest.
-func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]struct{}) {
+// adds the ones that sync. Each sync is bounded (see syncWithPeer), so one unreachable or hung
+// bootstrap peer cannot stall the rest. They are tried starting from the one at index first
+// (wrapping around), which the caller rotates: with a fixed order, a stalled first peer could
+// use up the run's time on every run, so the peers after it would never be tried.
+func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]struct{}, first int) {
+	infos := s.bootstrapPeerInfos()
+	if len(infos) == 0 {
+		return
+	}
+	start := first % len(infos)
+	for i := range infos {
+		info := infos[(start+i)%len(infos)]
+		if _, done := synced[info.ID]; done {
+			continue
+		}
+		if s.syncWithPeer(ctx, info) {
+			synced[info.ID] = struct{}{}
+		}
+	}
+}
+
+// bootstrapPeerInfos resolves the configured bootstrap peers, skipping invalid entries. Each
+// entry is resolved to a peer ID, and a peer ID already seen is skipped, so the same peer
+// reachable under two different addresses only counts once.
+func (s *Server) bootstrapPeerInfos() []peer.AddrInfo {
+	var infos []peer.AddrInfo
 	seen := make(map[peer.ID]struct{})
 	for _, addr := range s.config.P2P.AllBootstrapPeers() {
 		ma, err := maddr.NewMultiaddr(addr)
@@ -804,13 +830,9 @@ func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]
 			continue
 		}
 		seen[info.ID] = struct{}{}
-		if _, done := synced[info.ID]; done {
-			continue
-		}
-		if s.syncWithPeer(ctx, *info) {
-			synced[info.ID] = struct{}{}
-		}
+		infos = append(infos, *info)
 	}
+	return infos
 }
 
 // syncTimeout is the budget for one sync exchange with a peer: the configured sync timeout

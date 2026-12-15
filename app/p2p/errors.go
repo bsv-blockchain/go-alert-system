@@ -12,6 +12,7 @@ var (
 	ErrSyncMessageTooLarge      = errors.New("sync frame exceeds the maximum allowed size")
 	ErrSyncPanic                = errors.New("recovered from panic while processing sync message")
 	ErrSyncTimeout              = errors.New("sync from peer process timed out")
+	ErrSyncIncomplete           = errors.New("peer ended the sync before it completed")
 	ErrUnexpectedSequenceNumber = errors.New("peer sent an alert with an unexpected sequence number")
 	ErrUnknownSyncMessageType   = errors.New("peer sent an unknown sync message type")
 	ErrPriorAlertMissing        = errors.New("alert preceding this sequence number is not stored")
