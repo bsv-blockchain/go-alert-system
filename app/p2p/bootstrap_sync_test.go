@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/discovery"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -425,5 +426,77 @@ func TestServerDiscoverPeersHangUpIsNotSynced(t *testing.T) {
 		got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
 		require.NoError(t, getErr)
 		require.Equal(t, uint32(1), got.SequenceNumber)
+	})
+}
+
+// staticDiscoverer finds the same peers, in order, on every lookup
+type staticDiscoverer []peer.AddrInfo
+
+func (d staticDiscoverer) FindPeers(_ context.Context, _ string, _ ...discovery.Option) (<-chan peer.AddrInfo, error) {
+	ch := make(chan peer.AddrInfo, len(d))
+	for _, info := range d {
+		ch <- info
+	}
+	close(ch)
+	return ch, nil
+}
+
+// TestServerDiscoverPeersTriesEveryPeerFound proves a run doesn't stop at the first 2 peers
+// found on the DHT that sync: those 2 can be at our sequence while a later one holds an
+// alert we missed. Each peer found is still tried only once per run.
+func TestServerDiscoverPeersTriesEveryPeerFound(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(4)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hosts := mn.Hosts()
+	hostA := hosts[0]
+
+	t.Run("a later peer's alert is synced", func(t *testing.T) {
+		// hostB and hostC are at our sequence; only hostD has alert 1
+		found := make(staticDiscoverer, 0, len(hosts)-1)
+		for i, h := range hosts[1:] {
+			peerServer := newTestServer(t)
+			peerServer.host = h
+			if i == 2 {
+				storeAlert(t, peerServer.config, signedAlertBytes(t, peerServer.config, models.AlertTypeInformational, 1))
+			}
+			serveSync(t.Context(), h, peerServer)
+			found = append(found, peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()})
+		}
+
+		a := newTestServer(t)
+		a.host = hostA
+		a.topicNames = []string{"alerts"}
+		a.quitPeerDiscoveryChannel = make(chan bool, 1)
+		a.config.P2P.PeerDiscoveryInterval = 5 * time.Second
+
+		require.NoError(t, a.discoverPeers(t.Context(), found))
+		require.True(t, a.connected)
+		require.Equal(t, 3, a.activePeers)
+
+		got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
+		require.NoError(t, getErr)
+		require.Equal(t, uint32(1), got.SequenceNumber, "the alert held by the third peer found should have been synced")
+	})
+
+	t.Run("a peer found is tried once per run", func(t *testing.T) {
+		hostB := hosts[1]
+		var attempts atomic.Int32
+		hostB.SetStreamHandler(protocol.ID(newTestServer(t).config.P2P.AlertSystemProtocolID), func(stream network.Stream) {
+			attempts.Add(1)
+			_ = stream.Close()
+		})
+
+		a := newTestServer(t)
+		a.host = hostA
+		a.topicNames = []string{"alerts"}
+		a.quitPeerDiscoveryChannel = make(chan bool, 1)
+		a.config.P2P.PeerDiscoveryInterval = 3 * time.Second
+
+		// Found twice per lookup, and looked up on every pass of the run
+		found := staticDiscoverer{{ID: hostB.ID(), Addrs: hostB.Addrs()}, {ID: hostB.ID(), Addrs: hostB.Addrs()}}
+		require.NoError(t, a.discoverPeers(t.Context(), found))
+		require.False(t, a.connected)
+		require.Equal(t, int32(1), attempts.Load())
 	})
 }

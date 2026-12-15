@@ -405,7 +405,7 @@ func (s *Server) RunAlertProcessingCron(ctx context.Context) chan bool {
 }
 
 // RunPeerDiscovery starts a cron job to resync peers and updates routable peers
-func (s *Server) RunPeerDiscovery(ctx context.Context, routingDiscovery *drouting.RoutingDiscovery) {
+func (s *Server) RunPeerDiscovery(ctx context.Context, routingDiscovery discovery.Discoverer) {
 	ticker := time.NewTicker(s.config.P2P.PeerDiscoveryInterval)
 
 	// assign a quit channel before any go routines are started
@@ -672,16 +672,17 @@ const peerConnectTimeout = 30 * time.Second
 
 // discoverPeers syncs with peers until at least 2 have synced or the run's time is up. Each
 // pass retries the configured bootstrap peers that haven't synced yet, then looks for peers
-// advertising the alert topics. Bootstrap peers count toward the total, so a node whose only
-// reachable peers are its bootstrap peers (for example one behind NAT that can only dial
-// public addresses) still finishes.
+// advertising the alert topics and tries each one found that this run hasn't tried yet.
+// Bootstrap peers count toward the total, so a node whose only reachable peers are its
+// bootstrap peers (for example one behind NAT that can only dial public addresses) still
+// finishes.
 //
 // A run is bounded by the peer discovery interval. Without that bound, a node that can reach
 // fewer than 2 peers (a bootstrap peer restarting is enough) would search forever, never retry
 // its bootstrap peers and block every later run, so it would stop syncing and, with its only
 // connection gone, stop receiving gossip. When the time is up, a run that synced at least one
 // peer still counts as connected; one that synced none leaves the next run to try again.
-func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.RoutingDiscovery) error {
+func (s *Server) discoverPeers(ctx context.Context, routingDiscovery discovery.Discoverer) error {
 	s.config.Services.Log.Infof("Running peer discovery at %s", time.Now().String())
 
 	runCtx, cancel := context.WithTimeout(ctx, s.discoveryRunTimeout())
@@ -692,6 +693,7 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.R
 	s.discoveryRuns++
 
 	synced := make(map[peer.ID]struct{})
+	tried := make(map[peer.ID]struct{}) // peers found on the DHT, tried this run
 	for ; len(synced) < 2; first++ {
 		select {
 		case <-s.quitPeerDiscoveryChannel:
@@ -728,13 +730,24 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.R
 				return err
 			}
 
-			// Loop through all peers found
+			// Try every peer found, not just until 2 have synced: those 2 may well be at our
+			// sequence while a later one holds an alert we missed. Each one is tried once per
+			// run, and the run's deadline bounds the lot.
 			for foundPeer := range peerChan {
-				if _, done := synced[foundPeer.ID]; done || len(synced) >= 2 {
+				if _, done := synced[foundPeer.ID]; done {
 					continue
 				}
+				if _, done := tried[foundPeer.ID]; done {
+					continue
+				}
+				tried[foundPeer.ID] = struct{}{}
 				if s.syncWithPeer(runCtx, foundPeer) {
 					synced[foundPeer.ID] = struct{}{}
+					if len(synced) >= 2 {
+						// Enough to subscribe to the alert topics now, rather than once the
+						// rest of the peers found have been tried
+						s.connected = true
+					}
 				}
 			}
 		}
@@ -750,7 +763,7 @@ func (s *Server) finishDiscovery(synced map[peer.ID]struct{}, timedOut bool) {
 	s.config.Services.Log.Debugf("peer discovery complete")
 	s.config.Services.Log.Debugf("connected to %d peers\n", len(s.host.Network().Peers()))
 	s.config.Services.Log.Debugf("peerstore has %d peers\n", len(s.host.Peerstore().Peers()))
-	if timedOut {
+	if timedOut && connected < 2 {
 		s.config.Services.Log.Warnf("peer discovery ran out of time with %d synced peers (wanted 2) at %s", connected, time.Now().String())
 	} else {
 		s.config.Services.Log.Infof("Successfully discovered %d active peers at %s", connected, time.Now().String())
