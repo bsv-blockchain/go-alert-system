@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -221,14 +222,118 @@ func TestServer_discoverPeers_noPeersEndsUnconnected(t *testing.T) {
 	require.Equal(t, 0, a.activePeers)
 }
 
-// TestServer_peerSyncTimeout proves one peer attempt is given at least the configured sync
-// timeout, so a sync still within that limit isn't cancelled partway through storing alerts.
-func TestServer_peerSyncTimeout(t *testing.T) {
-	s := newTestServer(t)
+// deadlineHost records the deadlines syncWithPeer gives one peer attempt: the one on the
+// context it opens the stream with, and the one it sets on the stream for the exchange
+type deadlineHost struct {
+	host.Host
 
-	s.config.P2P.SyncTimeout = 5 * time.Minute
-	require.Equal(t, peerConnectTimeout+5*time.Minute, s.peerSyncTimeout())
+	openDeadline time.Time
+	openedAt     time.Time
+	ioDeadline   time.Time
+}
 
-	s.config.P2P.SyncTimeout = 0
-	require.Equal(t, peerConnectTimeout+config.DefaultSyncTimeout, s.peerSyncTimeout())
+func (h *deadlineHost) NewStream(ctx context.Context, p peer.ID, pids ...protocol.ID) (network.Stream, error) {
+	stream, err := h.Host.NewStream(ctx, p, pids...)
+	if err != nil {
+		return nil, err
+	}
+	h.openDeadline, _ = ctx.Deadline()
+	h.openedAt = time.Now()
+	return &deadlineStream{Stream: stream, host: h}, nil
+}
+
+// deadlineStream records the deadline set on it into its deadlineHost
+type deadlineStream struct {
+	network.Stream
+
+	host *deadlineHost
+}
+
+func (s *deadlineStream) SetDeadline(t time.Time) error {
+	s.host.ioDeadline = t
+	return s.Stream.SetDeadline(t)
+}
+
+// stallSync makes h accept alert system sync streams and never answer them
+func stallSync(h host.Host, protocolID string) {
+	h.SetStreamHandler(protocol.ID(protocolID), func(stream network.Stream) {
+		_, _ = io.Copy(io.Discard, stream)
+		_ = stream.Close()
+	})
+}
+
+// TestServerSyncWithPeerDeadlines proves connecting and opening the stream get their own
+// peerConnectTimeout, the exchange then gets the full sync timeout from that point, and both
+// are capped by the caller's deadline (the discovery run's), so a peer attempt can neither
+// lose its exchange time to a slow connect nor outlive the run.
+func TestServerSyncWithPeerDeadlines(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(2)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB := mn.Hosts()[0], mn.Hosts()[1]
+
+	b := newTestServer(t)
+	b.host = hostB
+	serveSync(t.Context(), hostB, b)
+
+	a := newTestServer(t)
+	a.config.P2P.SyncTimeout = 5 * time.Minute
+	target := peer.AddrInfo{ID: hostB.ID(), Addrs: hostB.Addrs()}
+
+	t.Run("the exchange gets the sync timeout once the stream is open", func(t *testing.T) {
+		h := &deadlineHost{Host: hostA}
+		a.host = h
+
+		before := time.Now()
+		require.True(t, a.syncWithPeer(t.Context(), target))
+		after := time.Now()
+
+		require.False(t, h.openDeadline.Before(before.Add(peerConnectTimeout)))
+		require.False(t, h.openDeadline.After(after.Add(peerConnectTimeout)))
+		require.False(t, h.ioDeadline.Before(h.openedAt.Add(5*time.Minute)), "the exchange must get the whole sync timeout")
+		require.False(t, h.ioDeadline.After(after.Add(5*time.Minute)), "the exchange must not also get the connect time")
+	})
+
+	t.Run("both are capped by the caller's deadline", func(t *testing.T) {
+		h := &deadlineHost{Host: hostA}
+		a.host = h
+
+		runDeadline := time.Now().Add(3 * time.Second)
+		ctx, cancel := context.WithDeadline(t.Context(), runDeadline)
+		defer cancel()
+
+		require.True(t, a.syncWithPeer(ctx, target))
+		require.True(t, h.openDeadline.Equal(runDeadline))
+		require.True(t, h.ioDeadline.Equal(runDeadline))
+	})
+}
+
+// TestServerDiscoverPeersStalledPeerEndsByRunDeadline proves a peer that accepts the sync
+// stream and never answers can't hold a run past its deadline, even when the sync timeout is
+// longer, so the next run starts on time.
+func TestServerDiscoverPeersStalledPeerEndsByRunDeadline(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(2)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hostA, hostB := mn.Hosts()[0], mn.Hosts()[1]
+
+	a := newTestServer(t)
+	a.host = hostA
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.PeerDiscoveryInterval = 2 * time.Second
+	a.config.P2P.SyncTimeout = time.Hour
+	a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB)}
+	stallSync(hostB, a.config.P2P.AlertSystemProtocolID)
+
+	done := make(chan error, 1)
+	go func() { done <- a.discoverPeers(t.Context(), nil) }()
+
+	select {
+	case err = <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "a stalled peer held the discovery run past its deadline")
+	}
+	require.False(t, a.connected)
+	require.Equal(t, 0, a.activePeers)
 }

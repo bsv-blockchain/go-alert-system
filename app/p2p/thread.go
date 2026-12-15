@@ -198,6 +198,11 @@ func (s *StreamThread) ProcessSyncMessage(ctx context.Context) error {
 		return nil
 	case err := <-done:
 		return err
+	case <-ctx.Done():
+		// The caller's deadline (a discovery run's, say) bounds the wait too, so a peer that
+		// never replies can't hold the caller past it. Closed for the same reason as below.
+		_ = s.stream.Close()
+		return fmt.Errorf("%w: peer %s: %w", ErrSyncTimeout, s.peer.String(), ctx.Err())
 	case <-time.After(s.syncTimeout()):
 		// Close the stream so the timeout itself terminates the exchange: it unblocks the
 		// reader goroutine's pending read (which then exits via the buffered done channel)

@@ -665,8 +665,8 @@ func (s *Server) processAlerts(ctx context.Context) error {
 	return nil
 }
 
-// peerConnectTimeout is the part of one peer attempt allowed for connecting to the peer and
-// opening the alert system stream, before the sync exchange itself starts.
+// peerConnectTimeout bounds connecting to a peer and opening the alert system stream. The
+// sync exchange that follows gets its own budget, the configured sync timeout.
 const peerConnectTimeout = 30 * time.Second
 
 // discoverPeers syncs with peers until at least 2 have synced or the run's time is up. Each
@@ -728,7 +728,7 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery *drouting.R
 				if _, done := synced[foundPeer.ID]; done || len(synced) >= 2 {
 					continue
 				}
-				if s.syncWithPeerBounded(runCtx, foundPeer) {
+				if s.syncWithPeer(runCtx, foundPeer) {
 					synced[foundPeer.ID] = struct{}{}
 				}
 			}
@@ -785,7 +785,7 @@ func (s *Server) syncBootstrapPeers(ctx context.Context) int {
 // syncBootstrapPeersInto syncs with each configured bootstrap peer not already in synced and
 // adds the ones that sync. Each entry is resolved to a peer ID before dialing, and a peer ID
 // seen this call or already in synced is skipped, so the same peer reachable under two
-// different addresses only counts once. Each sync is bounded by peerSyncTimeout, so one
+// different addresses only counts once. Each sync is bounded (see syncWithPeer), so one
 // unreachable or hung bootstrap peer cannot stall the rest.
 func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]struct{}) {
 	seen := make(map[peer.ID]struct{})
@@ -807,62 +807,56 @@ func (s *Server) syncBootstrapPeersInto(ctx context.Context, synced map[peer.ID]
 		if _, done := synced[info.ID]; done {
 			continue
 		}
-		if s.syncWithPeerBounded(ctx, *info) {
+		if s.syncWithPeer(ctx, *info) {
 			synced[info.ID] = struct{}{}
 		}
 	}
 }
 
-// peerSyncTimeout bounds one attempt to connect to and sync from a single peer, so an
-// unreachable or hung peer (bootstrap or found on the DHT) cannot stall a discovery run.
-// It covers the connect and the whole sync exchange, which is itself limited by the
-// configured sync timeout: a shorter bound would cancel the storing of alerts partway
-// through a sync that is still within that limit.
-func (s *Server) peerSyncTimeout() time.Duration {
-	syncTimeout := s.config.P2P.SyncTimeout
-	if syncTimeout <= 0 {
-		syncTimeout = config.DefaultSyncTimeout
+// syncTimeout is the budget for one sync exchange with a peer: the configured sync timeout
+func (s *Server) syncTimeout() time.Duration {
+	if d := s.config.P2P.SyncTimeout; d > 0 {
+		return d
 	}
-	return peerConnectTimeout + syncTimeout
-}
-
-// syncWithPeerBounded is syncWithPeer bounded by peerSyncTimeout
-func (s *Server) syncWithPeerBounded(ctx context.Context, info peer.AddrInfo) bool {
-	syncCtx, cancel := context.WithTimeout(ctx, s.peerSyncTimeout())
-	defer cancel()
-	return s.syncWithPeer(syncCtx, info)
+	return config.DefaultSyncTimeout
 }
 
 // syncWithPeer connects to a peer, opens an alert system stream and syncs alerts from it.
 // It reports whether the sync succeeded; failures are logged at debug level, because most
 // peers found on the DHT are not reachable.
+//
+// Connecting and opening the stream get peerConnectTimeout, then the exchange gets the sync
+// timeout from that point, so a slow connect can't eat the time meant for the exchange. Both
+// are capped by ctx: a peer attempt never outlives the discovery run that made it, which
+// would delay the next run.
 func (s *Server) syncWithPeer(ctx context.Context, info peer.AddrInfo) bool {
 	// Don't connect to ourselves
 	if info.ID == s.host.ID() {
 		return false
 	}
 
-	s.config.Services.Log.Debugf("attempting connection to %s", info.ID.String())
-	if err := s.host.Connect(ctx, info); err != nil {
-		s.config.Services.Log.Debugf("failed connecting to %s, error: %s", info.ID.String(), err.Error())
+	stream, ok := s.openSyncStream(ctx, info)
+	if !ok {
 		return false
 	}
-	s.config.Services.Log.Infof("connected to: %s", info.ID.String())
 
-	stream, err := s.host.NewStream(ctx, info.ID, protocol.ID(s.config.P2P.AlertSystemProtocolID))
-	if err != nil {
-		s.config.Services.Log.Debugf("failed new stream to %s error: %s", info.ID.String(), err.Error())
-		return false
+	syncCtx, cancel := context.WithTimeout(ctx, s.syncTimeout())
+	defer cancel()
+
+	// Stream reads and writes observe the same deadline, so I/O stuck on a stalled peer
+	// can't outlast it either
+	if deadline, hasDeadline := syncCtx.Deadline(); hasDeadline {
+		_ = stream.SetDeadline(deadline)
 	}
 
 	t := StreamThread{
 		config:      s.config,
-		ctx:         ctx,
+		ctx:         syncCtx,
 		peer:        info.ID,
 		stream:      stream,
 		quitChannel: s.quitPeerDiscoveryChannel,
 	}
-	if err = t.Sync(ctx); err != nil {
+	if err := t.Sync(syncCtx); err != nil {
 		s.config.Services.Log.Debugf("failed to start stream thread to %s error: %s", info.ID.String(), err.Error())
 		// Sync only registers its own deferred close after its first couple of early-return
 		// checks (e.g. when it can't load our own latest alert); closing here as well covers
@@ -874,4 +868,25 @@ func (s *Server) syncWithPeer(ctx context.Context, info peer.AddrInfo) bool {
 
 	s.config.Services.Log.Infof("successfully synced up to %d from peer %s", t.LatestSequence(), info.ID.String())
 	return true
+}
+
+// openSyncStream connects to a peer and opens an alert system stream to it, within
+// peerConnectTimeout (capped by ctx)
+func (s *Server) openSyncStream(ctx context.Context, info peer.AddrInfo) (network.Stream, bool) {
+	connectCtx, cancel := context.WithTimeout(ctx, peerConnectTimeout)
+	defer cancel()
+
+	s.config.Services.Log.Debugf("attempting connection to %s", info.ID.String())
+	if err := s.host.Connect(connectCtx, info); err != nil {
+		s.config.Services.Log.Debugf("failed connecting to %s, error: %s", info.ID.String(), err.Error())
+		return nil, false
+	}
+	s.config.Services.Log.Infof("connected to: %s", info.ID.String())
+
+	stream, err := s.host.NewStream(connectCtx, info.ID, protocol.ID(s.config.P2P.AlertSystemProtocolID))
+	if err != nil {
+		s.config.Services.Log.Debugf("failed new stream to %s error: %s", info.ID.String(), err.Error())
+		return nil, false
+	}
+	return stream, true
 }
