@@ -500,3 +500,56 @@ func TestServerDiscoverPeersTriesEveryPeerFound(t *testing.T) {
 		require.Equal(t, int32(1), attempts.Load())
 	})
 }
+
+// TestServerDiscoverPeersConnectedOnceTwoSync proves a run marks the node connected as soon
+// as 2 peers have synced, while it goes on trying the other peers found, so subscribing to the
+// alert topics doesn't wait for the rest of the lookup (or for a stalled peer in it).
+func TestServerDiscoverPeersConnectedOnceTwoSync(t *testing.T) {
+	mn, err := mocknet.FullMeshLinked(4)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mn.Close() })
+	hosts := mn.Hosts()
+	hostA, hostD := hosts[0], hosts[3]
+
+	// hostB and hostC sync; hostD, found last, accepts the stream and never answers
+	found := make(staticDiscoverer, 0, len(hosts)-1)
+	for _, h := range hosts[1:3] {
+		peerServer := newTestServer(t)
+		peerServer.host = h
+		serveSync(t.Context(), h, peerServer)
+		found = append(found, peer.AddrInfo{ID: h.ID(), Addrs: h.Addrs()})
+	}
+	found = append(found, peer.AddrInfo{ID: hostD.ID(), Addrs: hostD.Addrs()})
+
+	a := newTestServer(t)
+	a.host = hostA
+	a.topicNames = []string{"alerts"}
+	a.quitPeerDiscoveryChannel = make(chan bool, 1)
+	a.config.P2P.PeerDiscoveryInterval = 3 * time.Second
+	a.config.P2P.SyncTimeout = time.Hour
+
+	reachedD := make(chan struct{})
+	hostD.SetStreamHandler(protocol.ID(a.config.P2P.AlertSystemProtocolID), func(stream network.Stream) {
+		close(reachedD)
+		_, _ = io.Copy(io.Discard, stream)
+		_ = stream.Close()
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- a.discoverPeers(t.Context(), found) }()
+
+	select {
+	case <-reachedD:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the run never tried the third peer found")
+	}
+	require.True(t, a.connected.Load(), "the node must be connected once 2 peers synced, before the run ends")
+
+	select {
+	case err = <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the stalled peer held the discovery run past its deadline")
+	}
+	require.Equal(t, 2, a.activePeers)
+}
