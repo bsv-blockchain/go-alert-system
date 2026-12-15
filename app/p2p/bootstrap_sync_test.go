@@ -118,7 +118,7 @@ func TestServer_discoverPeers_bootstrapOnly(t *testing.T) {
 	a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB), p2pAddr(t, hostC)}
 
 	require.NoError(t, a.discoverPeers(ctx, nil))
-	require.True(t, a.connected)
+	require.True(t, a.connected.Load())
 	require.Equal(t, 2, a.activePeers)
 }
 
@@ -199,7 +199,7 @@ func TestServer_discoverPeers_retriesBootstrapPeer(t *testing.T) {
 	start := time.Now()
 	require.NoError(t, a.discoverPeers(ctx, nil))
 	require.Less(t, time.Since(start), 10*time.Second, "the run must end by the discovery interval")
-	require.True(t, a.connected, "one synced bootstrap peer is enough to count as connected")
+	require.True(t, a.connected.Load(), "one synced bootstrap peer is enough to count as connected")
 	require.Equal(t, 1, a.activePeers)
 
 	got, getErr := models.GetLatestAlert(ctx, nil, model.WithAllDependencies(a.config))
@@ -225,7 +225,7 @@ func TestServer_discoverPeers_noPeersEndsUnconnected(t *testing.T) {
 	start := time.Now()
 	require.NoError(t, a.discoverPeers(ctx, nil))
 	require.Less(t, time.Since(start), 6*time.Second)
-	require.False(t, a.connected)
+	require.False(t, a.connected.Load())
 	require.Equal(t, 0, a.activePeers)
 }
 
@@ -341,7 +341,7 @@ func TestServerDiscoverPeersStalledPeerEndsByRunDeadline(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "a stalled peer held the discovery run past its deadline")
 	}
-	require.False(t, a.connected)
+	require.False(t, a.connected.Load())
 	require.Equal(t, 0, a.activePeers)
 }
 
@@ -369,10 +369,10 @@ func TestServerDiscoverPeersRotatesFirstBootstrapPeer(t *testing.T) {
 
 	// The first run starts with the stalled peer, which holds it to its deadline
 	require.NoError(t, a.discoverPeers(t.Context(), nil))
-	require.False(t, a.connected)
+	require.False(t, a.connected.Load())
 
 	require.NoError(t, a.discoverPeers(t.Context(), nil))
-	require.True(t, a.connected, "the second run must start with the other bootstrap peer")
+	require.True(t, a.connected.Load(), "the second run must start with the other bootstrap peer")
 	require.Equal(t, 1, a.activePeers)
 
 	got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
@@ -419,7 +419,7 @@ func TestServerDiscoverPeersHangUpIsNotSynced(t *testing.T) {
 		a.config.P2P.BootstrapPeers = []string{p2pAddr(t, hostB)}
 
 		require.NoError(t, a.discoverPeers(t.Context(), nil))
-		require.True(t, a.connected)
+		require.True(t, a.connected.Load())
 		require.Equal(t, 1, a.activePeers)
 		require.GreaterOrEqual(t, attempts.Load(), int32(2), "the peer must have been retried")
 
@@ -471,7 +471,7 @@ func TestServerDiscoverPeersTriesEveryPeerFound(t *testing.T) {
 		a.config.P2P.PeerDiscoveryInterval = 5 * time.Second
 
 		require.NoError(t, a.discoverPeers(t.Context(), found))
-		require.True(t, a.connected)
+		require.True(t, a.connected.Load())
 		require.Equal(t, 3, a.activePeers)
 
 		got, getErr := models.GetLatestAlert(t.Context(), nil, model.WithAllDependencies(a.config))
@@ -496,7 +496,7 @@ func TestServerDiscoverPeersTriesEveryPeerFound(t *testing.T) {
 		// Found twice per lookup, and looked up on every pass of the run
 		found := staticDiscoverer{{ID: hostB.ID(), Addrs: hostB.Addrs()}, {ID: hostB.ID(), Addrs: hostB.Addrs()}}
 		require.NoError(t, a.discoverPeers(t.Context(), found))
-		require.False(t, a.connected)
+		require.False(t, a.connected.Load())
 		require.Equal(t, int32(1), attempts.Load())
 	})
 }

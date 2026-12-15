@@ -50,7 +50,7 @@ type ServerOptions struct {
 // Server is the P2P server
 type Server struct {
 	// alertKeyTopicName string
-	connected                     bool
+	connected                     atomic.Bool // set by peer discovery, read by Start and Connected from other goroutines
 	config                        *config.Config
 	host                          host.Host
 	privateKey                    *crypto.PrivKey
@@ -312,7 +312,7 @@ OUTER:
 			s.config.Services.Log.Infof("stopping p2p service")
 			return nil
 		default:
-			if !s.connected {
+			if !s.connected.Load() {
 				time.Sleep(5 * time.Second)
 			} else {
 				break OUTER
@@ -355,7 +355,7 @@ OUTER:
 
 // Connected returns true if the server is connected
 func (s *Server) Connected() bool {
-	return s.connected
+	return s.connected.Load()
 }
 
 // Stop the server
@@ -746,7 +746,7 @@ func (s *Server) discoverPeers(ctx context.Context, routingDiscovery discovery.D
 					if len(synced) >= 2 {
 						// Enough to subscribe to the alert topics now, rather than once the
 						// rest of the peers found have been tried
-						s.connected = true
+						s.connected.Store(true)
 					}
 				}
 			}
@@ -770,7 +770,7 @@ func (s *Server) finishDiscovery(synced map[peer.ID]struct{}, timedOut bool) {
 	}
 	s.activePeers = connected
 	if connected > 0 {
-		s.connected = true
+		s.connected.Store(true)
 	}
 }
 
