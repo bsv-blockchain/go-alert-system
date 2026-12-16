@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mrz1836/go-datastore"
+	"gorm.io/plugin/dbresolver"
 
 	"github.com/bsv-blockchain/go-alert-system/app/models/model"
 	"github.com/bsv-blockchain/go-alert-system/utils"
@@ -65,20 +66,46 @@ func (m *PublicKey) Save(ctx context.Context) error {
 
 // GetActivePublicKey will get the active public key
 func GetActivePublicKey(ctx context.Context, metadata *model.Metadata, opts ...model.Options) ([]*PublicKey, error) {
+	return getActivePublicKeys(ctx, metadata, &datastore.QueryParams{
+		Page:          1,
+		PageSize:      10,
+		OrderByField:  utils.FieldID,
+		SortDirection: utils.SortAscending,
+	}, opts...)
+}
+
+// getAllActivePublicKeys will get every active public key, without a page limit.
+// On a SQL engine it reads from the write database, so a key rotation sees the keys
+// the previous rotation activated even when a read replica lags behind
+func getAllActivePublicKeys(ctx context.Context, opts ...model.Options) ([]*PublicKey, error) {
+	if ds := model.NewBaseModel(model.NamePublicKey, opts...).Datastore(); ds != nil && datastore.IsSQLEngine(ds.Engine()) {
+		table := ds.Raw("").Statement.Quote(ds.GetTableName(model.TablePublicKeys))
+		query := "SELECT * FROM " + table +
+			" WHERE " + utils.FieldActive + " = TRUE AND " + utils.FieldDeletedAt + " IS NULL" +
+			" ORDER BY " + utils.FieldID + " ASC"
+		keys := make([]*PublicKey, 0)
+		if err := ds.Raw(query).Clauses(dbresolver.Write).WithContext(ctx).Scan(&keys).Error; err != nil {
+			return nil, err
+		}
+		return keys, nil
+	}
+
+	return getActivePublicKeys(ctx, nil, &datastore.QueryParams{
+		OrderByField:  utils.FieldID,
+		SortDirection: utils.SortAscending,
+	}, opts...)
+}
+
+// getActivePublicKeys will get the active public keys using the given query params
+func getActivePublicKeys(ctx context.Context, metadata *model.Metadata, queryParams *datastore.QueryParams,
+	opts ...model.Options,
+) ([]*PublicKey, error) {
 	// Set the conditions
 	conditions := &map[string]interface{}{
 		utils.FieldActive: true, // Active flag is true
 		utils.FieldDeletedAt: map[string]interface{}{ // IS NULL
 			utils.ExistsCondition: false,
 		},
-	}
-
-	// Set the query params
-	queryParams := &datastore.QueryParams{
-		Page:          1,
-		PageSize:      10,
-		OrderByField:  utils.FieldID,
-		SortDirection: utils.SortAscending,
 	}
 
 	// Get the records
@@ -95,7 +122,9 @@ func GetActivePublicKey(ctx context.Context, metadata *model.Metadata, opts ...m
 // ClearActivePublicKeys will clear the active public keys
 // The table name comes from the datastore so the configured table prefix is honored,
 // and is quoted by the dialect so any prefix the migration accepted works here too
-// todo this needs to be refactored to use model update/save
+//
+// Deprecated: the deactivation is not part of any transaction. A set keys alert
+// replaces the key set atomically through AlertMessageSetKeys.Do instead.
 func ClearActivePublicKeys(_ context.Context, ds datastore.ClientInterface) error {
 	// Execute the query
 	db := ds.Execute("")

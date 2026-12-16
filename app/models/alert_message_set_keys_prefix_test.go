@@ -19,7 +19,7 @@ import (
 // "alert-store" needs quoting in SQL. The old active keys must be deactivated and the new
 // ones made active.
 func TestAlertMessageSetKeysDoTablePrefix(t *testing.T) {
-	for _, prefix := range []string{config.DatabasePrefix, "alert", "teranode_alert", "alert-store"} {
+	for _, prefix := range []string{"alert_system", "alert", "teranode_alert", "alert-store"} {
 		t.Run(prefix, func(t *testing.T) {
 			t.Setenv(config.EnvironmentKey, config.EnvironmentTest)
 			t.Setenv("ALERT_SYSTEM_DATASTORE__TABLE_PREFIX", prefix)
