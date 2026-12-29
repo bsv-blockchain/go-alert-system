@@ -193,7 +193,3 @@ require (
 // Using a fork of go-sqlite3
 // TODO: Investigate moving back to the original once issues are resolved
 replace gorm.io/driver/sqlite => github.com/glebarez/sqlite v1.11.0
-
-// Pin quic-go: v0.65.0 breaks webtransport-go v0.13.0 (used by go-libp2p v0.51.0)
-// TODO: Remove once webtransport-go and go-libp2p support quic-go v0.65.0+
-replace github.com/quic-go/quic-go => github.com/quic-go/quic-go v0.64.1
