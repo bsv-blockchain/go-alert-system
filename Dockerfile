@@ -10,7 +10,7 @@ COPY go.sum go.sum
 RUN CGO_ENABLED=0 go build -a -o $APP_ROOT/src/go-alert-system github.com/bsv-blockchain/go-alert-system/cmd/go-alert-system
 
 # Copy the controller-manager into a thin image
-FROM registry.access.redhat.com/ubi9-minimal:9.9@sha256:86638b0af48c43458a1f8ea850d0847137359b95d0db1615672affd49bf4e88b
+FROM registry.access.redhat.com/ubi9-minimal:9.9@sha256:66d1fdeeb28ccb47a769750494fddba2b23ddbca7dc3958f67ede3ff1d501b3d
 WORKDIR /
 # The p2p private key is generated here on first start; mount a volume at /.bitcoin to keep the peer ID across restarts
 RUN mkdir /.bitcoin && chown 65534:65534 /.bitcoin && chmod 700 /.bitcoin
